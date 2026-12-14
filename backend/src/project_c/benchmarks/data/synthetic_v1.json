@@ -1,0 +1,17 @@
+{
+  "revision": "synthetic-v1",
+  "items": [
+    {"id": "syn-01", "difficulty": 1, "answer": "75", "question": "What is the value of `17*3+24`?"},
+    {"id": "syn-02", "difficulty": 1, "answer": "96", "question": "Compute `8*12`."},
+    {"id": "syn-03", "difficulty": 2, "answer": "135", "question": "Evaluate `(45-12)*4+3`."},
+    {"id": "syn-04", "difficulty": 2, "answer": "26", "question": "Evaluate `(100-48)/2`."},
+    {"id": "syn-05", "difficulty": 2, "answer": "391", "question": "Compute `17*23`."},
+    {"id": "syn-06", "difficulty": 3, "answer": "1203", "question": "Evaluate `(56+45)*12-9`."},
+    {"id": "syn-07", "difficulty": 1, "answer": "33", "question": "A baker makes 4 trays of 12 rolls and sells 15 of them. How many rolls are left?"},
+    {"id": "syn-08", "difficulty": 2, "answer": "36", "question": "A train travels at 48 km/h for 45 minutes. How many kilometres does it travel?"},
+    {"id": "syn-09", "difficulty": 2, "answer": "7", "question": "Maya has 3 times as many stickers as Leo. Together they have 28 stickers. How many stickers does Leo have?"},
+    {"id": "syn-10", "difficulty": 3, "answer": "90", "question": "A shirt costs $120 and is discounted by 25%. What is the final price in dollars?"},
+    {"id": "syn-11", "difficulty": 3, "answer": "18", "question": "How many 2-digit positive integers are divisible by 5?"},
+    {"id": "syn-12", "difficulty": 3, "answer": "45", "question": "A group of 10 people each shake hands once with every other person. How many handshakes occur?"}
+  ]
+}

@@ -221,3 +221,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project C ---
+# Experiment outputs (keep the directory, ignore the runs)
+results/*
+!results/.gitkeep
+# Python tooling
+.ruff_cache/
+backend/.venv/
+# Frontend
+frontend/node_modules/
+frontend/.next/
+# The generic Python `lib/` ignore above must not hide the frontend's lib directory
+!frontend/lib/
+.env.local

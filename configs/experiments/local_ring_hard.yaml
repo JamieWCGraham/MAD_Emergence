@@ -1,0 +1,38 @@
+# Harder questions (synthetic_hard), two Ollama model families, ring topology.
+# Needs the faster Ollama server: `make ollama` (parallel requests + 8k context).
+name: local_ring_hard
+seed: 42
+
+inference:
+  provider: ollama
+  base_url: http://localhost:11434/v1
+  max_concurrency: 4
+
+population:
+  models:
+    - id: qwen3:4b
+      count: 2
+    - id: gemma3:4b
+      count: 2
+
+topology:
+  type: ring
+  directed: false
+
+dynamics:
+  condition: debate
+  update: synchronous
+  rounds: 2
+  temperature: 0.7
+  max_tokens: 3072
+  history_policy: previous_round
+  peer_order: randomized
+
+benchmark:
+  name: synthetic_hard
+  split: test
+  sample_size: 8
+
+aggregation:
+  method: majority_vote
+  tie_break: seeded_random

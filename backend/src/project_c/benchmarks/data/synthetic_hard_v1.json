@@ -1,0 +1,101 @@
+{
+ "revision": "synthetic-hard-v1",
+ "items": [
+  {
+   "id": "hard-01",
+   "difficulty": 4,
+   "answer": "24",
+   "question": "How many trailing zeros does 100! (100 factorial) have when written in base 10?"
+  },
+  {
+   "id": "hard-02",
+   "difficulty": 4,
+   "answer": "401",
+   "question": "How many integers from 1 to 1000 inclusive are divisible by 3 or by 5, but not by both?"
+  },
+  {
+   "id": "hard-03",
+   "difficulty": 4,
+   "answer": "49",
+   "question": "What are the last two digits of 7^2026? Give them as a number from 0 to 99."
+  },
+  {
+   "id": "hard-04",
+   "difficulty": 4,
+   "answer": "16",
+   "question": "What is the remainder when 3^1000 is divided by 17?"
+  },
+  {
+   "id": "hard-05",
+   "difficulty": 4,
+   "answer": "34650",
+   "question": "How many distinct arrangements are there of all the letters of the word MISSISSIPPI?"
+  },
+  {
+   "id": "hard-06",
+   "difficulty": 4,
+   "answer": "1170",
+   "question": "What is the sum of all positive divisors of 360?"
+  },
+  {
+   "id": "hard-07",
+   "difficulty": 4,
+   "answer": "115",
+   "question": "What is the sum of the decimal digits of 2^100?"
+  },
+  {
+   "id": "hard-08",
+   "difficulty": 4,
+   "answer": "16",
+   "question": "How many prime numbers are there between 200 and 300?"
+  },
+  {
+   "id": "hard-09",
+   "difficulty": 3,
+   "answer": "311193",
+   "question": "Compute 487 * 639."
+  },
+  {
+   "id": "hard-10",
+   "difficulty": 4,
+   "answer": "15",
+   "question": "When two fair six-sided dice are rolled, how many of the 36 ordered outcomes have a sum that is a prime number?"
+  },
+  {
+   "id": "hard-11",
+   "difficulty": 4,
+   "answer": "219",
+   "question": "How many 4-digit positive integers (1000 to 9999) have digits that sum to 10?"
+  },
+  {
+   "id": "hard-12",
+   "difficulty": 4,
+   "answer": "53",
+   "question": "How many Sundays are there in the year 2028? (2028 is a leap year.)"
+  },
+  {
+   "id": "hard-13",
+   "difficulty": 4,
+   "answer": "4.8",
+   "question": "A tank is filled by pipe A alone in 6 hours and by pipe B alone in 8 hours. Pipe C alone would empty the full tank in 12 hours. If the tank starts empty and all three pipes are opened at the same time, how many hours does it take to fill? Give a decimal number."
+  },
+  {
+   "id": "hard-14",
+   "difficulty": 4,
+   "answer": "377",
+   "question": "How many subsets of {1, 2, ..., 12} have the property that no two elements in the subset are consecutive integers (the empty set counts)?"
+  },
+  {
+   "id": "hard-15",
+   "difficulty": 4,
+   "answer": "10",
+   "question": "In how many ways can 10 identical candies be distributed among 4 children if every child must receive at least 2 candies?"
+  },
+  {
+   "id": "hard-16",
+   "difficulty": 4,
+   "answer": "232792560",
+   "question": "What is the smallest positive integer that is divisible by every integer from 1 to 20?"
+  }
+ ]
+}

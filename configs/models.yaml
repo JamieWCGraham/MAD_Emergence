@@ -1,0 +1,20 @@
+# Model registry. Add new models here (no engine changes required).
+# `family` is used for population composition, colouring and heterogeneity metrics.
+# Models not listed here are still usable; their family is inferred from the id prefix.
+models:
+  - id: qwen3:4b
+    family: qwen
+    providers: [ollama]
+    description: Qwen3 4B (Ollama). Emits long reasoning traces; use max_tokens >= 2048.
+  - id: gemma3:4b
+    family: gemma
+    providers: [ollama]
+    description: Gemma 3 4B (Ollama).
+  - id: mock-a
+    family: mock-a
+    providers: [mock]
+    description: Deterministic mock model (25% initial error rate).
+  - id: mock-b
+    family: mock-b
+    providers: [mock]
+    description: Deterministic mock model (45% initial error rate).

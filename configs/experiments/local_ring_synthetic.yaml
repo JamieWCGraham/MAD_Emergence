@@ -1,0 +1,38 @@
+# Two Ollama model families, four agents, ring topology, two synchronous debate rounds.
+# (GSM8K, as in the original specification, arrives with Milestone 2.)
+name: local_ring_synthetic
+seed: 42
+
+inference:
+  provider: ollama
+  base_url: http://localhost:11434/v1
+  max_concurrency: 1
+
+population:
+  models:
+    - id: qwen3:4b
+      count: 2
+    - id: gemma3:4b
+      count: 2
+
+topology:
+  type: ring
+  directed: false
+
+dynamics:
+  condition: debate
+  update: synchronous
+  rounds: 2
+  temperature: 0.7
+  max_tokens: 2048
+  history_policy: previous_round
+  peer_order: randomized
+
+benchmark:
+  name: synthetic
+  split: test
+  sample_size: 6
+
+aggregation:
+  method: majority_vote
+  tie_break: seeded_random
