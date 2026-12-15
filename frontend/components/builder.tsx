@@ -20,13 +20,23 @@ import {
   deleteSavedConfig,
   formToConfig,
   loadSavedConfigs,
+  newEndpoint,
   saveConfig,
   savedConfigsSnapshot,
   subscribeSavedConfigs,
   type FormState,
   type PopulationGroup,
 } from "@/lib/config-form";
-import type { Provider } from "@/lib/types";
+import { CONDITION_LABELS, type Condition, type Provider } from "@/lib/types";
+
+const CONDITION_HINTS: Record<Condition, string> = {
+  debate: "Agents see their neighbours' previous-round answers.",
+  private_revision: "Each agent revises seeing only its own previous answer (no communication).",
+  independent_matched: "Independent samples, voted: same number of calls as a debate with equal rounds.",
+  independent: "One sample per agent, voted. The no-interaction baseline.",
+};
+
+const DEFAULT_ENDPOINT = "__default__"; // Radix Select items cannot have an empty value
 
 const num = (v: string, fallback = 0) => (Number.isFinite(Number(v)) && v !== "" ? Number(v) : fallback);
 
@@ -121,8 +131,12 @@ export function Builder() {
               <Input value={form.name} onChange={(e) => set("name", e.target.value)} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Experimental condition" hint="Synchronous debate (previous-round state only).">
-                <SimpleSelect value="debate" onChange={() => {}} options={[{ value: "debate", label: "Debate (synchronous)" }]} />
+              <Field label="Experimental condition" hint={CONDITION_HINTS[form.condition]}>
+                <SimpleSelect
+                  value={form.condition}
+                  onChange={(v) => setForm((f) => ({ ...f, condition: v, rounds: v === "independent" ? 0 : f.rounds === 0 ? 2 : f.rounds }))}
+                  options={(Object.keys(CONDITION_LABELS) as Condition[]).map((c) => ({ value: c, label: CONDITION_LABELS[c] }))}
+                />
               </Field>
               <Field label="Random seed">
                 <Input type="number" value={form.seed} onChange={(e) => set("seed", Math.max(0, num(e.target.value)))} />
@@ -148,7 +162,7 @@ export function Builder() {
                   ]}
                 />
               </Field>
-              <Field label="Max concurrency">
+              <Field label="Max concurrency" hint="In-flight requests per endpoint. vLLM batches concurrent requests; raise it.">
                 <Input type="number" min={1} value={form.maxConcurrency} onChange={(e) => set("maxConcurrency", Math.max(1, num(e.target.value, 1)))} />
               </Field>
             </div>
@@ -166,6 +180,97 @@ export function Builder() {
                 <Input value={form.baseUrl} onChange={(e) => set("baseUrl", e.target.value)} />
               </Field>
             )}
+            {form.provider !== "mock" && (
+              <Field
+                label="API key variable"
+                hint="Name of the environment variable holding the key (never stored). Empty uses PROJECT_C_API_KEY."
+              >
+                <Input value={form.apiKeyEnv} placeholder="PROJECT_C_API_KEY" onChange={(e) => set("apiKeyEnv", e.target.value)} />
+              </Field>
+            )}
+            <div className="grid grid-cols-3 gap-3">
+              <Field label="Output format" hint="JSON schema: constrained decoding on Ollama and vLLM.">
+                <SimpleSelect
+                  value={form.structuredOutput ? "json" : "text"}
+                  onChange={(v) => set("structuredOutput", v === "json")}
+                  options={[
+                    { value: "text", label: "Free text (ANSWER:)" },
+                    { value: "json", label: "JSON schema" },
+                  ]}
+                />
+              </Field>
+              <Field label="Max retries" hint="Identical request re-sent on timeouts / 5xx.">
+                <Input type="number" min={0} max={10} value={form.maxRetries} onChange={(e) => set("maxRetries", Math.min(10, Math.max(0, num(e.target.value))))} />
+              </Field>
+              <Field label="Context length" hint="Declared; verified on vLLM.">
+                <Input
+                  type="number"
+                  min={1}
+                  placeholder="server default"
+                  value={form.contextLength ?? ""}
+                  onChange={(e) => set("contextLength", e.target.value === "" ? null : Math.max(1, num(e.target.value, 1)))}
+                />
+              </Field>
+            </div>
+            <Field label={`Additional endpoints (${form.endpoints.length})`} hint="Serve other models from other servers; assign them to model groups below.">
+              <div className="space-y-2">
+                {form.endpoints.map((ep, i) => {
+                  const updateEp = (patch: Partial<(typeof form.endpoints)[number]>) =>
+                    set("endpoints", form.endpoints.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+                  return (
+                    <div key={i} className="space-y-1.5 rounded-md border p-2">
+                      <div className="flex gap-2">
+                        <Input className="w-32" value={ep.name} placeholder="name" onChange={(e) => updateEp({ name: e.target.value.replace(/\s/g, "_") })} />
+                        <SimpleSelect
+                          className="w-28"
+                          value={ep.provider}
+                          onChange={(v) => updateEp({ provider: v })}
+                          options={[
+                            { value: "vllm", label: "vLLM" },
+                            { value: "ollama", label: "Ollama" },
+                            { value: "mock", label: "Mock" },
+                          ]}
+                        />
+                        <Input value={ep.baseUrl} placeholder="http://host:8000/v1" onChange={(e) => updateEp({ baseUrl: e.target.value })} />
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Remove endpoint"
+                          onClick={() => set("endpoints", form.endpoints.filter((_, k) => k !== i))}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <Input value={ep.apiKeyEnv} placeholder="API key env var" onChange={(e) => updateEp({ apiKeyEnv: e.target.value })} />
+                        <Input
+                          type="number"
+                          min={1}
+                          placeholder="concurrency"
+                          value={ep.maxConcurrency ?? ""}
+                          onChange={(e) => updateEp({ maxConcurrency: e.target.value === "" ? null : Math.max(1, num(e.target.value, 1)) })}
+                        />
+                        <Input
+                          type="number"
+                          min={1}
+                          placeholder="context"
+                          value={ep.contextLength ?? ""}
+                          onChange={(e) => updateEp({ contextLength: e.target.value === "" ? null : Math.max(1, num(e.target.value, 1)) })}
+                        />
+                        <Input value={ep.quantization} placeholder="quantization" onChange={(e) => updateEp({ quantization: e.target.value })} />
+                      </div>
+                    </div>
+                  );
+                })}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => set("endpoints", [...form.endpoints, newEndpoint(form.endpoints.length + 1)])}
+                >
+                  <PlusIcon /> Add endpoint
+                </Button>
+              </div>
+            </Field>
             <Field label={`Model population (${totalAgents} agents)`}>
               <div className="space-y-2">
                 <datalist id="model-suggestions">
@@ -194,6 +299,17 @@ export function Builder() {
                           value={m.count}
                           onChange={(e) => update({ count: Math.max(1, num(e.target.value, 1)) })}
                         />
+                        {form.endpoints.length > 0 && (
+                          <SimpleSelect
+                            className="w-36"
+                            value={m.endpoint || DEFAULT_ENDPOINT}
+                            onChange={(v) => update({ endpoint: v === DEFAULT_ENDPOINT ? "" : v })}
+                            options={[
+                              { value: DEFAULT_ENDPOINT, label: "default endpoint" },
+                              ...form.endpoints.filter((e) => e.name.trim()).map((e) => ({ value: e.name.trim(), label: e.name.trim() })),
+                            ]}
+                          />
+                        )}
                         <Button
                           variant={hasPrompt ? "secondary" : "ghost"}
                           size="icon"
@@ -305,12 +421,25 @@ export function Builder() {
                 />
               </Field>
             )}
-            <div className="grid grid-cols-3 gap-3">
-              <Field label="Debate rounds">
-                <Input type="number" min={0} max={50} value={form.rounds} onChange={(e) => set("rounds", Math.min(50, Math.max(0, num(e.target.value))))} />
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <Field
+                label={form.condition === "independent_matched" ? "Extra samples / agent" : "Debate rounds"}
+                hint={form.condition === "independent" ? "Fixed at 0 (one sample per agent)." : form.condition === "independent_matched" ? "Samples per agent = this + 1." : undefined}
+              >
+                <Input
+                  type="number"
+                  min={0}
+                  max={50}
+                  disabled={form.condition === "independent"}
+                  value={form.condition === "independent" ? 0 : form.rounds}
+                  onChange={(e) => set("rounds", Math.min(50, Math.max(0, num(e.target.value))))}
+                />
               </Field>
               <Field label="Temperature">
                 <Input type="number" step={0.1} min={0} max={2} value={form.temperature} onChange={(e) => set("temperature", num(e.target.value))} />
+              </Field>
+              <Field label="Top-p">
+                <Input type="number" step={0.05} min={0.05} max={1} value={form.topP} onChange={(e) => set("topP", Math.min(1, Math.max(0.05, num(e.target.value, 1))))} />
               </Field>
               <Field label="Max tokens">
                 <Input type="number" min={16} step={128} value={form.maxTokens} onChange={(e) => set("maxTokens", Math.max(16, num(e.target.value, 16)))} />
@@ -378,20 +507,30 @@ export function Builder() {
               <Field label="Dataset">
                 <SimpleSelect
                   value={form.benchmark}
-                  onChange={(v) => set("benchmark", v)}
+                  onChange={(v) => setForm((f) => ({ ...f, benchmark: v, questionIds: null }))}
                   options={[
                     { value: "synthetic", label: "Synthetic reasoning set (easy)" },
+                    { value: "gsm8k", label: "GSM8K (grade-school maths, numeric)" },
                     { value: "synthetic_hard", label: "Synthetic hard set (counting / number theory)" },
+                    { value: "mmlu_pro", label: "MMLU-Pro (multiple choice, A-J)" },
                     { value: "custom", label: "Custom questions" },
                   ]}
                 />
               </Field>
-              {form.benchmark !== "custom" && (
+              {form.benchmark !== "custom" && !form.questionIds && (
                 <Field label="Sample size" hint={`of ${benchmarks.data?.find((b) => b.name === form.benchmark)?.size ?? 12} items`}>
                   <Input type="number" min={1} value={form.sampleSize ?? ""} onChange={(e) => set("sampleSize", Math.max(1, num(e.target.value, 1)))} />
                 </Field>
               )}
             </div>
+            {form.questionIds && form.benchmark !== "custom" && (
+              <div className="flex items-center justify-between gap-2 rounded-md bg-muted/60 p-2 text-xs">
+                <span>Questions pinned ({form.questionIds.length}): the exact set of a previous run is reused, so results are paired with it.</span>
+                <Button variant="ghost" size="xs" onClick={() => set("questionIds", null)}>
+                  Unpin
+                </Button>
+              </div>
+            )}
             {form.benchmark === "custom" && (
               <Field
                 label="Questions"
@@ -451,7 +590,9 @@ export function Builder() {
                 <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs sm:grid-cols-3">
                   <Row k="Model" v={sel.model} />
                   <Row k="Family" v={sel.family} />
+                  <Row k="Endpoint" v={sel.endpoint ?? "default"} />
                   <Row k="Temperature" v={form.temperature} />
+                  <Row k="Top-p" v={form.topP} />
                   <Row k="Max tokens" v={form.maxTokens} />
                   <Row k="Receives from" v={receivesFrom.join(", ") || "— (isolated)"} />
                   <Row k="Sends to" v={sendsTo.join(", ") || "—"} />
@@ -475,7 +616,7 @@ export function Builder() {
         <Card size="sm">
           <CardContent className="space-y-4">
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
-              <Stat label="Estimated calls" value={pv?.estimated_calls.toLocaleString() ?? "—"} sub={pv ? `${pv.agents.length} agents × ${pv.n_questions} q × ${form.rounds + 1} rounds` : undefined} />
+              <Stat label="Estimated calls" value={pv?.estimated_calls.toLocaleString() ?? "—"} sub={pv ? `${pv.agents.length} agents × ${pv.n_questions} q × ${form.condition === "independent" ? 1 : form.rounds + 1} ${form.condition.startsWith("independent") ? "samples" : "rounds"}` : undefined} />
               <Stat label="Mean degree" value={pv ? pv.diagnostics.mean_degree.toFixed(2) : "—"} />
               <Stat label="Components" value={pv?.diagnostics.connected_components ?? "—"} />
               <Stat label="Spectral radius" value={pv ? pv.diagnostics.spectral_radius.toFixed(2) : "—"} />

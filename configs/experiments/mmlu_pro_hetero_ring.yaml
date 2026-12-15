@@ -1,0 +1,45 @@
+# MMLU-Pro, heterogeneous population (Qwen2.5 7B, Llama 3.1 8B, Gemma 2 9B), ring debate.
+# Models are interleaved (q, l, g, q, l, g) so that on the ring every agent's two neighbours
+# come from the other two families. Agent order == node order (see docs/methodology.md).
+#
+# Local: needs `make ollama-mmlu` (all three models resident, 8k context).
+# Scale up with benchmark.sample_size; 12,032 questions in the full test split.
+name: mmlu_pro_hetero_ring
+seed: 42
+
+inference:
+  provider: ollama
+  base_url: http://localhost:11434/v1
+  max_concurrency: 3
+  request_timeout_s: 1800
+
+population:
+  models:
+    - {id: "qwen2.5:7b", count: 1}
+    - {id: "llama3.1:8b", count: 1}
+    - {id: "gemma2:9b", count: 1}
+    - {id: "qwen2.5:7b", count: 1}
+    - {id: "llama3.1:8b", count: 1}
+    - {id: "gemma2:9b", count: 1}
+
+topology:
+  type: ring
+  directed: false
+
+dynamics:
+  condition: debate
+  update: synchronous
+  rounds: 2
+  temperature: 0.7
+  max_tokens: 1536
+  history_policy: previous_round
+  peer_order: randomized
+
+benchmark:
+  name: mmlu_pro
+  split: test
+  sample_size: 60
+
+aggregation:
+  method: majority_vote
+  tie_break: seeded_random

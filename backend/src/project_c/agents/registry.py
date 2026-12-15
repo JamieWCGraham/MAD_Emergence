@@ -39,3 +39,14 @@ def resolve_family(model_id: str, explicit: str | None, registry: list[dict[str,
         if entry["id"] == model_id and entry.get("family"):
             return str(entry["family"])
     return infer_family(model_id)
+
+
+def resolve_system_role(model_id: str, explicit: str | None, registry: list[dict[str, Any]]) -> str:
+    """``native`` unless the user or the model registry says the chat template rejects a system
+    message (``merge_into_user``)."""
+    if explicit:
+        return explicit
+    for entry in registry:
+        if entry["id"] == model_id and entry.get("system_role"):
+            return str(entry["system_role"])
+    return "native"

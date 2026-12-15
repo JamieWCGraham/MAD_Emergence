@@ -10,7 +10,12 @@ from project_c.agents.agent import Agent, build_population
 from project_c.benchmarks.base import BenchmarkItem
 from project_c.dynamics.synchronous import commit_round, run_round
 from project_c.experiments.setup import Prepared, prepare
-from project_c.inference import InferenceProvider, make_provider
+from project_c.inference import (
+    DEFAULT_ENDPOINT,
+    InferenceProvider,
+    InferenceRouter,
+    make_router,
+)
 from project_c.metrics import compute_run_metrics, core
 from project_c.schemas.config import ExperimentConfig
 from project_c.schemas.records import AgentTurn, RoundRecord
@@ -36,23 +41,34 @@ class ExperimentRunner:
         self._tokens_out = 0
         self._t0 = 0.0
         self._calls_total = 0
-        self._sem = asyncio.Semaphore(self.config.inference.max_concurrency)
+        # Failure accounting, persisted with the session record in the manifest.
+        self._stats = {"failed_calls": 0, "retried_calls": 0, "retry_attempts": 0}
 
     # ------------------------------------------------------------------------------------
     async def run(self) -> str:
         """Run to completion. Returns the final status. Re-raises ``CancelledError``."""
         store, run_id = self.store, self.run_id
-        owns_provider = self.provider is None
-        if self.provider is None:
-            self.provider = make_provider(self.config.inference)
-        session = {"started_at": now_iso(), "finished_at": None, "status": "running"}
+        # A router (endpoint routing, per-endpoint concurrency, retries) always fronts the
+        # provider(s); a router passed in by the caller is theirs to close.
+        owns_router = not isinstance(self.provider, InferenceRouter)
+        session: dict = {"started_at": now_iso(), "finished_at": None, "status": "running"}
         status = "failed"
         try:
             store.set_status(run_id, "running")
+            if owns_router:
+                self.provider = make_router(self.config.inference, default_provider=self.provider)
             prepared = prepare(self.config)
+            stored_ids = [q["id"] for q in store.read_questions(run_id)]
+            if stored_ids != [i.question_id for i in prepared.items]:
+                # e.g. a different Python/dataset version re-sampled the benchmark: continuing
+                # would mix questions across sessions. Pin `benchmark.question_ids` to avoid this.
+                raise ValueError(
+                    "the benchmark now yields different questions than when this run was created"
+                    f" ({len(stored_ids)} stored); refusing to continue a run on another sample"
+                )
             store.repair_trajectories(run_id)
             existing = store.read_rounds(run_id)
-            await self._record_provider_info(prepared)
+            session["endpoints"] = await self._record_provider_info(prepared)
             self._calls_total = prepared.estimated_calls
             self._calls_done = sum(len(r.agents) for r in existing)
             self._tokens_in = sum(t.input_tokens or 0 for r in existing for t in r.agents)
@@ -85,7 +101,7 @@ class ExperimentRunner:
             self.events.emit("error", message=f"{type(exc).__name__}: {exc}")
             raise
         finally:
-            session.update(finished_at=now_iso(), status=status)
+            session.update(finished_at=now_iso(), status=status, inference_stats=dict(self._stats))
             manifest = store.read_manifest(run_id)
             store.update_manifest(run_id, sessions=[*manifest.get("sessions", []), session])
             self.events.emit(
@@ -95,18 +111,62 @@ class ExperimentRunner:
                 completed_calls=self._calls_done,
                 total_calls=self._calls_total,
             )
-            if owns_provider and self.provider is not None:
+            if owns_router and self.provider is not None:
                 await self.provider.aclose()
         return status
 
     # ------------------------------------------------------------------------------------
-    async def _record_provider_info(self, prepared: Prepared) -> None:
+    async def _record_provider_info(self, prepared: Prepared) -> dict:
+        """Describe every endpoint in use (engine version, served checkpoints, declared
+        quantisation/context) and verify declared settings against what the server reports.
+
+        Raises ``ValueError`` *before any inference* if the endpoint cannot honour the declared
+        experimental conditions, rather than silently running under different ones.
+        """
+        assert isinstance(self.provider, InferenceRouter)
+        by_endpoint: dict[str, list[str]] = defaultdict(list)
+        for a in prepared.agents:
+            models = by_endpoint[a.endpoint or DEFAULT_ENDPOINT]
+            if a.model not in models:
+                models.append(a.model)
+        info = await self.provider.describe_all(dict(by_endpoint))
+        self._verify_endpoints(info)
         manifest = self.store.read_manifest(self.run_id)
-        if "provider_info" in manifest or self.provider is None:
-            return
-        models = sorted({a.model for a in prepared.agents})
-        info = await self.provider.describe(models)
-        self.store.update_manifest(self.run_id, provider_info=info)
+        if "provider_info" not in manifest:  # first session: the reference provenance of the run
+            self.store.update_manifest(
+                self.run_id,
+                endpoints=info,
+                provider_info=info.get(DEFAULT_ENDPOINT) or next(iter(info.values()), {}),
+            )
+        else:  # resumed: flag engine changes between sessions
+            for name, now in info.items():
+                before = manifest.get("endpoints", {}).get(name)
+                if before is None:
+                    continue
+                if before.get("version") != now.get("version"):
+                    self.events.emit(
+                        "warning",
+                        kind="engine_changed",
+                        message=f"endpoint '{name}' engine version changed between sessions: "
+                        f"{before.get('version')} -> {now.get('version')}",
+                    )
+        return info
+
+    @staticmethod
+    def _verify_endpoints(info: dict) -> None:
+        for name, ep in info.items():
+            declared_ctx = ep.get("declared", {}).get("context_length")
+            for model, m in (ep.get("models") or {}).items():
+                if not isinstance(m, dict):
+                    continue
+                if m.get("served") is False:
+                    raise ValueError(f"endpoint '{name}' does not serve model '{model}'")
+                served_ctx = m.get("max_model_len")
+                if declared_ctx and served_ctx and declared_ctx > served_ctx:
+                    raise ValueError(
+                        f"endpoint '{name}' serves '{model}' with max_model_len={served_ctx}, "
+                        f"below the declared context_length={declared_ctx}"
+                    )
 
     async def _run_questions(self, prepared: Prepared, existing: list[RoundRecord]) -> None:
         cfg = self.config
@@ -151,6 +211,8 @@ class ExperimentRunner:
                 agent_id=turn.agent_id,
                 model=turn.model,
                 family=turn.family,
+                endpoint=turn.endpoint,
+                attempts=turn.attempts,
                 answer=turn.answer,
                 correct=turn.correct,
                 parse_status=turn.parse_status,
@@ -162,6 +224,30 @@ class ExperimentRunner:
                 output_tokens=self._tokens_out,
                 elapsed_s=time.perf_counter() - self._t0,
             )
+            if turn.parse_status == "error":
+                self._stats["failed_calls"] += 1
+            if turn.attempts > 1:
+                self._stats["retried_calls"] += 1
+                self._stats["retry_attempts"] += turn.attempts - 1
+                self.events.emit(
+                    "warning",
+                    question_id=item.question_id,
+                    round=r,
+                    agent_id=turn.agent_id,
+                    kind="retry",
+                    message=f"{turn.attempts} attempts (identical request re-sent): "
+                    + "; ".join(f"#{a['attempt']} {a['kind']}" for a in turn.retry_log),
+                )
+            if "context_budget_exceeded" in turn.provider_metadata:
+                self.events.emit(
+                    "warning",
+                    question_id=item.question_id,
+                    round=r,
+                    agent_id=turn.agent_id,
+                    kind="context_budget",
+                    message="prompt + max_tokens exceeds the declared context_length; the "
+                    "engine may have truncated the prompt",
+                )
             if turn.parse_status != "ok":
                 self.events.emit(
                     "warning",
@@ -181,7 +267,6 @@ class ExperimentRunner:
             adjacency=prepared.adjacency,
             config=self.config,
             provider=self.provider,
-            semaphore=self._sem,
             on_call=on_call,
         )
         commit_round(agents, turns)  # simultaneous commit

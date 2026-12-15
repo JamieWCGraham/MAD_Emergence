@@ -1,4 +1,4 @@
-"""Synchronous discrete-time debate dynamics.
+"""Synchronous discrete-time dynamics for the debate condition and its controls.
 
 One round proceeds as follows:
 
@@ -10,12 +10,24 @@ One round proceeds as follows:
 3. **Generate** independently (bounded concurrency).
 4. **Parse and evaluate** each response.
 5. The caller **commits** all turns simultaneously via :func:`commit_round` and persists them.
+
+Experimental conditions (``dynamics.condition``) differ only in what round ``t >= 1`` shows an
+agent; round 0 is always the same independent attempt:
+
+* ``debate``              own previous response + in-neighbours' previous responses;
+* ``private_revision``    own previous response only (no communication);
+* ``independent`` /
+  ``independent_matched`` the round-0 prompt again, verbatim: a fresh independent sample whose
+                          only difference from round 0 is its request seed. "Round" is then the
+                          sample index, so a debate and its call-matched control have the same
+                          number of generation calls at every round.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -24,10 +36,15 @@ from project_c.agents.agent import Agent, AgentSnapshot
 from project_c.benchmarks.base import BenchmarkItem
 from project_c.dynamics.prompts import (
     PeerMessage,
+    adapt_system_role,
     build_initial_messages,
     build_revision_messages,
+    build_self_revision_messages,
+    response_schema,
+    structured_messages,
 )
 from project_c.evaluation.answers import answers_match, extract_answer
+from project_c.evaluation.structured import extract_structured
 from project_c.inference.base import (
     InferenceError,
     InferenceProvider,
@@ -67,13 +84,20 @@ def plan_round(
     for agent in agents:
         own = frozen[agent.agent_id]
         peers: list[PeerMessage] = []
-        if round_idx == 0:
+        condition = dyn.condition
+        if round_idx == 0 or condition in ("independent", "independent_matched"):
             messages = build_initial_messages(
                 question.text, dyn.prompt_version, agent.system_prompt
             )
             previous = None
             own_text = None
-        else:
+        elif condition == "private_revision":
+            messages = build_self_revision_messages(
+                question.text, own.text, dyn.prompt_version, agent.system_prompt
+            )
+            previous = own
+            own_text = own.text
+        else:  # debate
             neighbour_idx = in_neighbours(adjacency, agent.index)
             if dyn.peer_order == "randomized":
                 derive_rng(
@@ -100,9 +124,13 @@ def plan_round(
             )
             previous = own
             own_text = own.text
+        structured = config.inference.structured_output
         request = InferenceRequest(
             model=agent.model,
-            messages=messages,
+            messages=adapt_system_role(
+                structured_messages(messages, dyn.prompt_version) if structured else messages,
+                agent.system_role,
+            ),
             temperature=agent.temperature,
             top_p=agent.top_p,
             max_tokens=agent.max_tokens,
@@ -110,6 +138,9 @@ def plan_round(
                 config.seed, "request", question.question_id, round_idx, agent.agent_id
             ),
             logprobs=config.inference.collect_logprobs,
+            context_length=config.inference.context_length_for(agent.endpoint),
+            response_schema=response_schema(dyn.prompt_version) if structured else None,
+            endpoint=agent.endpoint,
         )
         plans.append(
             PlannedTurn(
@@ -125,13 +156,22 @@ def plan_round(
     return plans
 
 
+@asynccontextmanager
+async def _slot(semaphore: asyncio.Semaphore | None) -> AsyncIterator[None]:
+    if semaphore is None:
+        yield
+    else:
+        async with semaphore:
+            yield
+
+
 async def _execute(
     run_id: str,
     plan: PlannedTurn,
     round_idx: int,
     question: BenchmarkItem,
     provider: InferenceProvider,
-    semaphore: asyncio.Semaphore,
+    semaphore: asyncio.Semaphore | None,
     on_call: OnCall | None,
 ) -> AgentTurn:
     agent = plan.agent
@@ -144,18 +184,26 @@ async def _execute(
         request_params=plan.request.params(),
         own_previous_text=plan.own_previous_text,
         peers_seen=list(plan.peers),
-        provider=provider.name,
+        provider=provider.provider_name(plan.request),
+        endpoint=agent.endpoint,
         previous_answer=plan.previous.answer if plan.previous else None,
         previous_correct=plan.previous.correct if plan.previous else None,
     )
-    async with semaphore:
+    async with _slot(semaphore):
         try:
             resp = await provider.generate(plan.request)
         except InferenceError as exc:
+            # Recorded as an explicit failure (with every attempt); never retried silently
+            # beyond the configured policy and never replaced by a different request.
             turn.parse_status = "error"
             turn.error = str(exc)
+            turn.attempts = len(exc.attempt_log) or 1
+            turn.retry_log = exc.attempt_log
         else:
-            ext = extract_answer(resp.text)
+            extract = extract_structured if plan.request.response_schema else extract_answer
+            ext = extract(resp.text, question.answer_format)
+            turn.attempts = resp.attempts
+            turn.retry_log = resp.retry_log
             turn.raw_text = resp.text
             turn.reasoning = ext.reasoning
             turn.answer = ext.answer
@@ -168,8 +216,8 @@ async def _execute(
             turn.provider_metadata = resp.raw_metadata
             turn.unsupported = resp.unsupported
             turn.logprobs = resp.logprobs
-    turn.correct = answers_match(turn.answer, question.ground_truth)
-    if round_idx > 0:
+    turn.correct = answers_match(turn.answer, question.ground_truth, question.answer_format)
+    if plan.previous is not None:  # transitions exist only between a response and its revision
         turn.transition = (
             "unknown"
             if question.ground_truth is None
@@ -191,10 +239,15 @@ async def run_round(
     adjacency: np.ndarray,
     config: ExperimentConfig,
     provider: InferenceProvider,
-    semaphore: asyncio.Semaphore,
+    semaphore: asyncio.Semaphore | None = None,
     on_call: OnCall | None = None,
 ) -> list[AgentTurn]:
-    """Generate (but do not commit) all agents' round-``round_idx`` responses."""
+    """Generate (but do not commit) all agents' round-``round_idx`` responses.
+
+    Every agent's call is issued concurrently (``asyncio.gather``); the round only returns once
+    all have finished, so rounds stay strictly synchronous. ``semaphore`` optionally bounds
+    in-flight calls globally; a router already bounds them per endpoint.
+    """
     plans = plan_round(
         round_idx=round_idx, question=question, agents=agents, adjacency=adjacency, config=config
     )

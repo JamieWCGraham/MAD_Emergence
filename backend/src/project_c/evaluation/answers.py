@@ -11,6 +11,11 @@ Methodological assumptions
 * Numeric answers are canonicalised (thousands separators, currency symbols, trailing
   units, fractions and decimals all map to one canonical decimal string). Non-numeric
   answers fall back to a case/whitespace-normalised string.
+* Multiple-choice benchmarks (``answer_format="choice"``, e.g. MMLU-Pro) use the same
+  ``ANSWER:`` line, but the value must be a single option letter (``B``, ``(B)``, ``B.``,
+  ``Option B``, ...) and is canonicalised to an upper-case letter. Free-text answers
+  (e.g. the option's content instead of its letter) are reported as parse failures rather
+  than guessed at.
 """
 
 from __future__ import annotations
@@ -21,6 +26,9 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from typing import Literal
 
+AnswerFormat = Literal["numeric", "choice"]
+CHOICE_LETTERS = "ABCDEFGHIJ"
+
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*\Z", re.DOTALL | re.IGNORECASE)
 _ANSWER_LINE_RE = re.compile(
@@ -28,6 +36,12 @@ _ANSWER_LINE_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _BOXED_RE = re.compile(r"\\boxed\{(?P<ans>[^{}]*)\}")
+# A single option letter, optionally wrapped/prefixed: "B", "(B)", "B.", "B) text", "Option B".
+# A bare letter followed by a space is rejected so English words ("A cat", "I think B") are
+# never read as option letters.
+_CHOICE_RE = re.compile(
+    r"^(?:(?:option|choice|answer)\s*[:\-]?\s*)?[(\[]?(?P<letter>[A-J])(?:[)\].:]|$)", re.IGNORECASE
+)
 _NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d+)?|-?\.\d+")
 
 
@@ -85,7 +99,26 @@ def normalize_answer(raw: str) -> str | None:
     return re.sub(r"\s+", " ", cleaned).lower()
 
 
-def extract_answer(text: str) -> Extraction:
+def normalize_choice(raw: str) -> str | None:
+    """Canonical (upper-case) option letter from an answer string, or ``None`` if not a letter.
+
+    A lower-case letter is only accepted when it is the entire answer, so that prose such as
+    "a good option" is never read as choice A.
+    """
+    cleaned = raw.strip().strip("*_`$").strip()
+    cleaned = re.sub(r"^\\boxed\{(.*)\}$", r"\1", cleaned).strip().rstrip(".").strip()
+    if not cleaned:
+        return None
+    m = _CHOICE_RE.match(cleaned)
+    if m is None:
+        return None
+    letter = m.group("letter")
+    if letter.islower() and len(cleaned.strip("()[]. ")) != 1:
+        return None
+    return letter.upper()
+
+
+def extract_answer(text: str, answer_format: AnswerFormat = "numeric") -> Extraction:
     visible = strip_think(text)
     matches = list(_ANSWER_LINE_RE.finditer(visible))
     raw: str | None = None
@@ -98,17 +131,38 @@ def extract_answer(text: str) -> Extraction:
         boxed = list(_BOXED_RE.finditer(visible))
         if boxed:
             raw = boxed[-1].group("ans")
-    canonical = normalize_answer(raw) if raw is not None else None
+    if raw is None:
+        canonical = None
+    elif answer_format == "choice":
+        canonical = normalize_choice(raw)
+    else:
+        canonical = normalize_answer(raw)
     if canonical is None:
         return Extraction("parse_failure", None, raw, reasoning)
     return Extraction("ok", canonical, raw, reasoning)
 
 
-def answers_match(candidate: str | None, ground_truth: str | None) -> bool | None:
-    """Correctness of a canonical answer; ``None`` when it cannot be assessed."""
-    if candidate is None or ground_truth is None:
+def canonical_truth(
+    ground_truth: str | None, answer_format: AnswerFormat = "numeric"
+) -> str | None:
+    """Canonical form of a ground-truth string, in the same space as extracted answers.
+
+    Every comparison between model answers and ground truth (per-response correctness, plurality
+    vote, erroneous consensus) must go through this function; canonicalising a multiple-choice
+    letter with the numeric normaliser would lower-case it and silently mark every answer wrong.
+    """
+    if ground_truth is None:
         return None
-    truth = normalize_answer(ground_truth)
-    if truth is None:
+    if answer_format == "choice":
+        return normalize_choice(ground_truth)
+    return normalize_answer(ground_truth)
+
+
+def answers_match(
+    candidate: str | None, ground_truth: str | None, answer_format: AnswerFormat = "numeric"
+) -> bool | None:
+    """Correctness of a canonical answer; ``None`` when it cannot be assessed."""
+    truth = canonical_truth(ground_truth, answer_format)
+    if candidate is None or truth is None:
         return None
     return candidate == truth

@@ -73,7 +73,8 @@ results/
 
 Each round: (1) freeze all committed agent states into immutable snapshots; (2) build **every**
 prompt from those snapshots (own previous response + previous-round responses of in-neighbours);
-(3) generate concurrently under a semaphore; (4) parse + evaluate; (5) commit all agents at once and
+(3) generate concurrently through the `InferenceRouter` (per-endpoint concurrency limits, routing to
+the endpoint serving each model, explicit retries; see `runpod_vllm.md`); (4) parse + evaluate; (5) commit all agents at once and
 persist. Because all prompts are built before any call starts, a current-round response cannot reach
 another agent's prompt, whatever the concurrency or completion order
 (`tests/test_dynamics.py::test_no_current_round_response_leaks_into_synchronous_update`).
@@ -93,9 +94,20 @@ trajectories, Plotly answer-transition heatmap, exact prompts) and *Analysis* (P
 | Milestone | Status | Scope |
 |-----------|--------|-------|
 | 1. Local vertical slice | **implemented** | mock + Ollama (+ vLLM-compatible) providers; four-agent synchronous debate; ring / fully-connected / custom topologies; custom + bundled synthetic questions; builder, live, trajectory, analysis, history UI; JSONL+SQLite+Parquet+DuckDB persistence; resume; CLI; tests |
-| 2. Benchmarks | next | GSM8K adapter (`datasets`), independent-sampling / private-revision / budget-matched conditions, pairwise error correlation, bootstrap confidence intervals (Plotly error bands), export polish |
-| 3. Collective dynamics | planned | ER / Watts–Strogatz / SBM graphs, larger heterogeneous populations, parameter sweeps (Plotly sweep plots), batching |
-| 4. Cloud inference | planned | vLLM throughput/cost benchmarking, model-family batching, ≥4 families (see `runpod_vllm.md`) |
-| 5. Interpretability | deferred | Hidden states, logits, interventions — only after behavioural results are validated |
+| 2. Benchmark experimentation | **implemented** (back end, CLI, API, UI) | GSM8K + MMLU-Pro adapters with deterministic sampling and question pinning; conditions `debate` / `independent` / `independent_matched` / `private_revision` with paired round 0 and call/token matching; question-level bootstrap CIs, paired differences, McNemar; pairwise error correlation, near-consensus; suites, `compare`, `freeze`, raw exports; vLLM trio (Qwen2.5-7B, Llama-3.1-8B, Gemma-2-9B) with manual RunPod guide |
+| 3. Basic cloud inference | **partly brought forward** | vLLM provider, per-endpoint concurrency, structured outputs, Qwen2.5 / Llama-3.1 / Gemma-2 registry entries and the manual RunPod guide exist (see `runpod_vllm.md`). Remaining: throughput and cost measurement |
+| 4. Expanded collective dynamics | planned | ER / Watts–Strogatz / SBM graphs, larger heterogeneous populations, spectral diagnostics, parameter sweeps (Plotly sweep plots). Question-level bootstrap intervals for benchmark metrics were pulled into Milestone 2 |
+| 5. Scientific extensions | deferred | Empirical influence matrices, logit beliefs, hidden states, interventions — only after behavioural results are validated |
 
-Intentionally out of scope for Milestone 1: GSM8K, additional graph families, baselines other than debate, bootstrap CIs (none are reported rather than fabricated), mechanistic interpretability.
+Intentionally out of scope so far: additional graph families, parameter sweeps, automated GPU provisioning, mechanistic interpretability.
+
+## Milestone 2 additions
+
+* `schemas/config.py`: `dynamics.condition`, `benchmark.question_ids`, `analysis` (bootstrap settings), `aggregation.near_consensus_thresholds`, `ModelSpec.system_role`. All new fields have defaults that reproduce Milestone 1 behaviour, so old configs and runs load unchanged (SQLite is migrated in place on open).
+* `dynamics/`: `plan_round` is condition-aware. Controls reuse the same freeze / plan / concurrent-generate / commit loop; they differ only in which messages a prompt contains (`private_revision`: own previous response; `independent*`: none) and run on the effective empty graph (the configured adjacency stays in the manifest).
+* `benchmarks/`: `gsm8k.py`, `mmlu_pro.py` share `hf.py` (pinned revision, cached parquet). `load_benchmark` pins `question_ids` when given.
+* `metrics/uncertainty.py` (cluster bootstrap, paired difference, exact McNemar), `metrics/core.py` (+ error correlation), `metrics/summary.py` (per-round metrics with intervals, pooled vote, cumulative compute, headline).
+* `experiments/compare.py` (aligned series, paired statistics, compute-matched points), `experiments/suite.py` (base config + dotted-path variants), `storage/export.py` (JSON / JSONL / CSV / Parquet / checksummed bundle).
+* API: `GET /compare?ids=a,b&reference=a&format=json|csv`, `GET /conditions`, `/experiments/{id}/export?format=bundle`. CLI: `compare`, `export`, `freeze`, `suite`.
+* Inference is unchanged apart from `system_role` handling: the vLLM provider, per-endpoint concurrency and structured output already existed and were reused.
+* `launcher.py` (`project-c up`, `make up` / `make go`): starts Ollama (tuned settings), the API and the UI as child processes only when their ports are free, submits `--run` experiments through the API so they are live in the UI, runs `--suite` in-process, and stops only what it started.

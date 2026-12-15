@@ -16,6 +16,8 @@ import random
 from collections import Counter
 from collections.abc import Sequence
 
+import numpy as np
+
 TieBreak = str  # "seeded_random" | "lexicographic" | "first"
 
 
@@ -139,3 +141,76 @@ def correction_corruption(
 def family_entropy(families: Sequence[str]) -> float:
     """Population heterogeneity: Shannon entropy (bits) of the model-family composition."""
     return shannon_entropy(list(families))
+
+
+def correctness_correlation(
+    x: Sequence[bool | None], y: Sequence[bool | None], min_shared: int = 2
+) -> tuple[float | None, int]:
+    """Pearson (phi) correlation of two agents' correctness indicators across questions.
+
+    Only questions where *both* responses are valid are used; the number of such questions is
+    returned. The correlation is undefined (``None``) with fewer than ``min_shared`` shared
+    questions or when either agent's indicator has zero variance on them (e.g. an agent that is
+    always right), because 0/0 carries no information and must not be reported as 0 or 1.
+    """
+    pairs = [(a, b) for a, b in zip(x, y, strict=True) if a is not None and b is not None]
+    n = len(pairs)
+    if n < min_shared:
+        return None, n
+    a = np.array([p[0] for p in pairs], dtype=float)
+    b = np.array([p[1] for p in pairs], dtype=float)
+    da, db = a - a.mean(), b - b.mean()
+    denom = math.sqrt(float((da**2).sum()) * float((db**2).sum()))
+    if denom == 0.0:
+        return None, n
+    return float((da * db).sum() / denom), n
+
+
+def pairwise_error_correlation(
+    correct: Sequence[Sequence[bool | None]],
+    families: Sequence[str] | None = None,
+    min_shared: int = 2,
+) -> dict[str, object]:
+    """Agent-by-agent correlation of correctness across questions (one benchmark round).
+
+    ``correct[a][q]`` is agent ``a``'s correctness on question ``q`` (``None`` = invalid).
+    Correlating correctness is equivalent to correlating errors (``corr(1-x, 1-y) = corr(x, y)``).
+    A high positive mean means agents tend to fail on the same questions, which limits what
+    voting can gain; the within-family / cross-family means test whether heterogeneity helps.
+    Undefined pairs are excluded from the means and counted.
+    """
+    n = len(correct)
+    matrix: list[list[float | None]] = [[None] * n for _ in range(n)]
+    shared: list[list[int]] = [[0] * n for _ in range(n)]
+    within: list[float] = []
+    cross: list[float] = []
+    upper: list[float] = []
+    n_undefined = 0
+    for i in range(n):
+        for j in range(i, n):
+            r, m = correctness_correlation(correct[i], correct[j], min_shared)
+            matrix[i][j] = matrix[j][i] = r
+            shared[i][j] = shared[j][i] = m
+            if i == j:
+                continue
+            if r is None:
+                n_undefined += 1
+                continue
+            upper.append(r)
+            if families is not None:
+                (within if families[i] == families[j] else cross).append(r)
+
+    def mean(xs: list[float]) -> float | None:
+        return sum(xs) / len(xs) if xs else None
+
+    return {
+        "matrix": matrix,
+        "n_shared_questions": shared,
+        "mean": mean(upper),
+        "mean_within_family": mean(within),
+        "mean_cross_family": mean(cross),
+        "n_pairs_defined": len(upper),
+        "n_pairs_undefined": n_undefined,
+        "n_pairs_within_family": len(within),
+        "n_pairs_cross_family": len(cross),
+    }

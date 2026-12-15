@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import csv
-import io
 import json
-import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,14 +19,15 @@ from project_c.agents.registry import load_registry
 from project_c.api.manager import ProviderFactory, RunConflict, RunManager
 from project_c.benchmarks.base import available_benchmarks
 from project_c.dynamics.prompts import ANSWER_MARKER, TEMPLATE_VERSION, default_system_prompt
+from project_c.experiments.compare import compare_runs
 from project_c.experiments.setup import create_run, validate
 from project_c.inference import make_provider
 from project_c.metrics import compute_run_metrics
 from project_c.paths import results_dir as default_results_dir
-from project_c.schemas.config import ExperimentConfig, InferenceConfig
+from project_c.schemas.config import CONDITIONS, ExperimentConfig, InferenceConfig
 from project_c.storage import analytics
+from project_c.storage.export import RunStillActive, comparison_csv, export_run
 from project_c.storage.store import ACTIVE_STATUSES, RunStore
-from project_c.storage.tables import data_dir, write_run_tables
 from project_c.topology.graphs import TOPOLOGY_TYPES
 
 POLL_INTERVAL_S = 0.25
@@ -118,6 +116,10 @@ def create_app(
             "system_prompt": default_system_prompt(TEMPLATE_VERSION),
             "answer_marker": ANSWER_MARKER,
         }
+
+    @app.get("/conditions")
+    async def conditions() -> list[dict[str, str]]:
+        return CONDITIONS
 
     @app.get("/topologies")
     async def topologies() -> list[dict[str, Any]]:
@@ -222,48 +224,44 @@ def create_app(
 
     @app.get("/experiments/{run_id}/export")
     async def export_experiment(run_id: str, format: str = "json") -> Response:
-        run = run_or_404(run_id)
-        rounds = store.read_rounds(run_id)
-        if format == "jsonl":
-            body = "\n".join(r.model_dump_json() for r in rounds) + "\n"
-            media = "application/x-ndjson"
-        elif format == "csv":
-            body = _rounds_to_csv(rounds)
-            media = "text/csv"
-        elif format == "json":
-            body = json.dumps(
-                {
-                    "run": {k: v for k, v in run.items() if k != "config"},
-                    "config": json.loads((store.run_dir(run_id) / "config.json").read_text()),
-                    "manifest": store.read_manifest(run_id),
-                    "questions": store.read_questions(run_id),
-                    "metrics": store.read_metrics(run_id),
-                    "trajectories": [r.model_dump(mode="json") for r in rounds],
-                },
-                indent=2,
-            )
-            media = "application/json"
-        elif format == "parquet":
-            if manager.is_active(run_id):
-                raise HTTPException(409, "run is still active; export Parquet when it finishes")
-            write_run_tables(store, run_id)
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
-                for f in sorted(data_dir(store, run_id).glob("*.parquet")):
-                    zf.write(f, f.name)
-            return Response(
-                buf.getvalue(),
-                media_type="application/zip",
-                headers={"Content-Disposition": f'attachment; filename="{run_id}_parquet.zip"'},
-            )
-        else:
-            raise HTTPException(422, "format must be one of: json, jsonl, csv, parquet")
-        ext = {"application/x-ndjson": "jsonl", "text/csv": "csv"}.get(media, "json")
+        run_or_404(run_id)
+        try:
+            out = export_run(store, run_id, format, active=manager.is_active(run_id))
+        except RunStillActive as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return Response(
-            body,
-            media_type=media,
-            headers={"Content-Disposition": f'attachment; filename="{run_id}.{ext}"'},
+            out.body,
+            media_type=out.media_type,
+            headers={"Content-Disposition": f'attachment; filename="{out.filename}"'},
         )
+
+    # ---- comparison across runs --------------------------------------------------------------
+    @app.get("/compare")
+    async def compare(
+        ids: str = Query(description="comma-separated run ids"),
+        reference: str | None = None,
+        format: str = "json",
+    ) -> Response:
+        run_ids = [i for i in ids.split(",") if i]
+        for rid in run_ids:
+            run_or_404(rid)
+        if any(manager.is_active(rid) for rid in run_ids):
+            raise HTTPException(409, "cannot compare runs that are still active")
+        try:
+            payload = compare_runs(store, run_ids, reference)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if format == "csv":
+            return Response(
+                comparison_csv(payload),
+                media_type="text/csv",
+                headers={"Content-Disposition": 'attachment; filename="comparison.csv"'},
+            )
+        if format != "json":
+            raise HTTPException(422, "format must be json or csv")
+        return JSONResponse(payload)
 
     # ---- analytics (DuckDB over Parquet) -----------------------------------------------------
     @app.get("/analytics/tables")
@@ -278,25 +276,3 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
 
     return app
-
-
-def _rounds_to_csv(rounds: list[Any]) -> str:
-    buf = io.StringIO()
-    cols = [
-        "question_id", "round", "agent_id", "model", "family", "answer", "answer_raw",
-        "parse_status", "correct", "previous_answer", "previous_correct", "transition",
-        "input_tokens", "output_tokens", "latency_s", "stop_reason", "peers_seen",
-    ]  # fmt: skip
-    w = csv.writer(buf)
-    w.writerow(cols)
-    for rec in rounds:
-        for t in rec.agents:
-            w.writerow(
-                [
-                    rec.question_id, rec.round, t.agent_id, t.model, t.family, t.answer,
-                    t.answer_raw, t.parse_status, t.correct, t.previous_answer,
-                    t.previous_correct, t.transition, t.input_tokens, t.output_tokens,
-                    t.latency_s, t.stop_reason, ";".join(p.agent_id for p in t.peers_seen),
-                ]
-            )  # fmt: skip
-    return buf.getvalue()

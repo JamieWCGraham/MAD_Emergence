@@ -8,6 +8,7 @@ files under ``<run>/data/`` are *derived* and can be regenerated at any time:
 * ``question_rounds.parquet``  one row per (question, round): plurality answer, entropy, consensus
 * ``round_metrics.parquet``    one row per round: aggregate observables
 * ``edges.parquet``        the interaction graph as an edge list (receiver <- sender)
+* ``agent_correlations.parquet``  pairwise error correlation of agents per round
 
 All paths inside a run directory are relative, so a results directory can be copied between a
 laptop and a RunPod volume unchanged.
@@ -50,6 +51,8 @@ TURNS_SCHEMA = pa.schema(
         ("latency_s", pa.float64()),
         ("stop_reason", pa.string()),
         ("provider", pa.string()),
+        ("endpoint", pa.string()),
+        ("attempts", pa.int32()),
         ("seed", pa.int64()),
         ("temperature", pa.float64()),
         ("error", pa.string()),
@@ -79,6 +82,7 @@ QUESTION_ROUNDS_SCHEMA = pa.schema(
         ("n_correct", pa.int32()),
         ("n_valid", pa.int32()),
         ("n_agents", pa.int32()),
+        ("erroneous_consensus", pa.bool_()),
     ]
 )
 ROUND_METRICS_SCHEMA = pa.schema(
@@ -98,6 +102,30 @@ ROUND_METRICS_SCHEMA = pa.schema(
         ("p_corruption", pa.float64()),
         ("input_tokens", pa.int64()),
         ("output_tokens", pa.int64()),
+        ("condition", pa.string()),
+        ("individual_accuracy_lo", pa.float64()),
+        ("individual_accuracy_hi", pa.float64()),
+        ("collective_accuracy_lo", pa.float64()),
+        ("collective_accuracy_hi", pa.float64()),
+        ("pooled_vote_accuracy", pa.float64()),
+        ("pooled_vote_accuracy_lo", pa.float64()),
+        ("pooled_vote_accuracy_hi", pa.float64()),
+        ("erroneous_consensus_lo", pa.float64()),
+        ("erroneous_consensus_hi", pa.float64()),
+        ("mean_error_correlation", pa.float64()),
+        ("mean_error_correlation_cross_family", pa.float64()),
+        ("cumulative_calls", pa.int64()),
+        ("cumulative_tokens", pa.int64()),
+    ]
+)
+AGENT_CORRELATIONS_SCHEMA = pa.schema(
+    [
+        ("run_id", pa.string()),
+        ("round", pa.int32()),
+        ("agent_a", pa.string()),
+        ("agent_b", pa.string()),
+        ("correlation", pa.float64()),
+        ("n_shared_questions", pa.int32()),
     ]
 )
 EDGES_SCHEMA = pa.schema(
@@ -114,6 +142,7 @@ SCHEMAS: dict[str, pa.Schema] = {
     "question_rounds": QUESTION_ROUNDS_SCHEMA,
     "round_metrics": ROUND_METRICS_SCHEMA,
     "edges": EDGES_SCHEMA,
+    "agent_correlations": AGENT_CORRELATIONS_SCHEMA,
 }
 
 
@@ -162,6 +191,8 @@ def write_run_tables(store: RunStore, run_id: str) -> Path:
                     "latency_s": t.latency_s,
                     "stop_reason": t.stop_reason,
                     "provider": t.provider,
+                    "endpoint": t.endpoint,
+                    "attempts": t.attempts,
                     "seed": t.request_params.get("seed"),
                     "temperature": t.request_params.get("temperature"),
                     "error": t.error,
@@ -190,6 +221,7 @@ def write_run_tables(store: RunStore, run_id: str) -> Path:
             "n_correct": row["n_correct"],
             "n_valid": row["n_valid"],
             "n_agents": row["n_agents"],
+            "erroneous_consensus": row["erroneous_consensus"],
         }
         for qid, rows in metrics["per_question"].items()
         for row in rows
@@ -211,9 +243,43 @@ def write_run_tables(store: RunStore, run_id: str) -> Path:
             "p_corruption": (r["transitions"] or {}).get("p_corruption"),
             "input_tokens": r["tokens"]["input"],
             "output_tokens": r["tokens"]["output"],
+            "condition": metrics["condition"],
+            "individual_accuracy_lo": r["ci"]["individual_accuracy"]["lo"],
+            "individual_accuracy_hi": r["ci"]["individual_accuracy"]["hi"],
+            "collective_accuracy_lo": r["ci"]["collective_accuracy"]["lo"],
+            "collective_accuracy_hi": r["ci"]["collective_accuracy"]["hi"],
+            "pooled_vote_accuracy": (r["pooled_vote"] or {}).get("accuracy"),
+            "pooled_vote_accuracy_lo": ((r["pooled_vote"] or {}).get("ci") or {}).get("lo"),
+            "pooled_vote_accuracy_hi": ((r["pooled_vote"] or {}).get("ci") or {}).get("hi"),
+            "erroneous_consensus_lo": r["ci"]["erroneous_consensus"]["lo"],
+            "erroneous_consensus_hi": r["ci"]["erroneous_consensus"]["hi"],
+            "mean_error_correlation": (r["error_correlation"] or {}).get("mean"),
+            "mean_error_correlation_cross_family": (r["error_correlation"] or {}).get(
+                "mean_cross_family"
+            ),
+            "cumulative_calls": r["cumulative"]["calls"],
+            "cumulative_tokens": r["cumulative"]["tokens"],
         }
         for r in metrics["rounds"]
     ]
+    correlations = []
+    for r in metrics["rounds"]:
+        ec = r["error_correlation"]
+        if ec is None:
+            continue
+        ids = ec["agents"]
+        for i, a in enumerate(ids):
+            for j in range(i + 1, len(ids)):
+                correlations.append(
+                    {
+                        "run_id": run_id,
+                        "round": r["round"],
+                        "agent_a": a,
+                        "agent_b": ids[j],
+                        "correlation": ec["matrix"][i][j],
+                        "n_shared_questions": ec["n_shared_questions"][i][j],
+                    }
+                )
     ids = [a["id"] for a in manifest["population"]]
     adjacency = manifest["adjacency"]
     edges = [
@@ -230,4 +296,5 @@ def write_run_tables(store: RunStore, run_id: str) -> Path:
     _write(out / "question_rounds.parquet", question_rounds, QUESTION_ROUNDS_SCHEMA)
     _write(out / "round_metrics.parquet", round_metrics, ROUND_METRICS_SCHEMA)
     _write(out / "edges.parquet", edges, EDGES_SCHEMA)
+    _write(out / "agent_correlations.parquet", correlations, AGENT_CORRELATIONS_SCHEMA)
     return out

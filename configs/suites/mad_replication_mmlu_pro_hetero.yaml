@@ -1,0 +1,34 @@
+# Does heterogeneity and topology change what debate buys on MMLU-Pro? Six agents (two each of
+# Qwen2.5-7B, Llama-3.1-8B, Gemma-2-9B, interleaved so that on the ring every agent's neighbours are
+# from the other two families) compared with a homogeneous population and with the controls.
+# Conceptually follows the evaluations of Smit et al. (2024, "Should we be going MAD?") that ask whether debate
+# beats simple ensembling at matched compute; this is a design replication on different models.
+#
+# Local (Ollama): make ollama-mmlu && make suite SUITE=configs/suites/mad_replication_mmlu_pro_hetero.yaml
+# On RunPod: configs/suites/vllm_mmlu_pro_hetero.yaml (same design, vLLM endpoints).
+name: mad_replication_mmlu_pro_hetero
+description: Heterogeneous vs homogeneous debate (ring / fully connected) with matched controls.
+reference: debate_ring_hetero
+base:
+  seed: 42
+  inference: {provider: ollama, base_url: "http://localhost:11434/v1", max_concurrency: 3, request_timeout_s: 1800, max_retries: 2}
+  population:
+    models:
+      - {id: "qwen2.5:7b", count: 1}
+      - {id: "llama3.1:8b", count: 1}
+      - {id: "gemma2:9b", count: 1}
+      - {id: "qwen2.5:7b", count: 1}
+      - {id: "llama3.1:8b", count: 1}
+      - {id: "gemma2:9b", count: 1}
+  topology: {type: ring, directed: false}
+  dynamics: {condition: debate, rounds: 2, temperature: 0.7, max_tokens: 1024, peer_order: randomized}
+  benchmark: {name: mmlu_pro, split: test, sample_size: 100}
+  aggregation: {method: majority_vote, tie_break: seeded_random}
+variants:
+  - {name: debate_ring_hetero, set: {}}
+  - {name: debate_fully_connected_hetero, set: {topology.type: fully_connected}}
+  - {name: debate_ring_homogeneous, set: {population.models: [{id: "qwen2.5:7b", count: 6}]}}
+  - {name: private_revision_hetero, set: {dynamics.condition: private_revision}}
+  - {name: independent_matched_hetero, set: {dynamics.condition: independent_matched}}
+  - {name: independent_matched_3x_hetero, set: {dynamics.condition: independent_matched, dynamics.rounds: 8}}
+  - {name: independent_hetero, set: {dynamics.condition: independent, dynamics.rounds: 0}}

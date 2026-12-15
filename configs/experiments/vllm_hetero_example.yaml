@@ -1,0 +1,52 @@
+# Heterogeneous population across two inference servers: Gemma on local Ollama and Qwen on a
+# vLLM server (e.g. a RunPod pod behind an SSH tunnel). See docs/runpod_vllm.md.
+#
+#   export QWEN_KEY=...                      # the vLLM server's --api-key
+#   ollama pull gemma3:4b
+#   vllm serve Qwen/Qwen3-4B --max-model-len 8192 --port 8001 --api-key "$QWEN_KEY"
+#   uv run project-c doctor --provider vllm --base-url http://localhost:8001/v1 --model Qwen/Qwen3-4B
+name: vllm_hetero_example
+seed: 42
+
+inference:
+  provider: ollama                  # default endpoint
+  base_url: http://localhost:11434/v1
+  max_concurrency: 2
+  max_retries: 2
+  structured_output: true
+  endpoints:
+    gpu_qwen:
+      provider: vllm
+      base_url: http://localhost:8001/v1
+      api_key_env: QWEN_KEY
+      max_concurrency: 16           # vLLM batches concurrent requests
+      context_length: 8192          # must not exceed the server's --max-model-len
+      quantization: none            # declared, for the reproducibility record
+
+population:
+  models:
+    - {id: gemma3:4b, count: 2}
+    - {id: Qwen/Qwen3-4B, count: 2, endpoint: gpu_qwen}
+
+topology:
+  type: ring
+  directed: false
+
+dynamics:
+  condition: debate
+  update: synchronous
+  rounds: 2
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 2048
+  history_policy: previous_round
+  peer_order: randomized
+
+benchmark:
+  name: synthetic
+  split: test
+  sample_size: 6
+
+aggregation:
+  method: majority_vote
+  tie_break: seeded_random

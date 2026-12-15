@@ -10,11 +10,28 @@ import openai
 from openai import AsyncOpenAI
 
 from project_c.inference.base import (
+    RESPONSE_SCHEMA_NAME,
     InferenceError,
     InferenceProvider,
     InferenceRequest,
     InferenceResponse,
 )
+
+
+def classify_error(exc: Exception, provider: str) -> InferenceError:
+    """Map an SDK/transport exception to an :class:`InferenceError` (retryable or not)."""
+    msg = f"{provider} request failed: {exc}"
+    if isinstance(exc, openai.APITimeoutError):
+        return InferenceError(msg, retryable=True, kind="timeout")
+    if isinstance(exc, openai.APIConnectionError):
+        return InferenceError(msg, retryable=True, kind="connection")
+    if isinstance(exc, openai.RateLimitError):
+        return InferenceError(msg, retryable=True, kind="rate_limit")
+    if isinstance(exc, openai.APIStatusError):
+        server = exc.status_code >= 500 or exc.status_code in (408, 409)
+        return InferenceError(msg, retryable=server, kind="server" if server else "client")
+    # Undecodable / schema-violating response bodies.
+    return InferenceError(msg, retryable=True, kind="malformed")
 
 
 class OpenAICompatibleProvider(InferenceProvider):
@@ -23,6 +40,8 @@ class OpenAICompatibleProvider(InferenceProvider):
     default_api_key = "not-needed"
     supports_seed = True
     supports_logprobs = False
+    supports_json_schema = True
+    supports_context_length = False
 
     def __init__(
         self,
@@ -32,10 +51,12 @@ class OpenAICompatibleProvider(InferenceProvider):
     ) -> None:
         self.base_url = (base_url or self.default_base_url).rstrip("/")
         self.timeout_s = timeout_s
-        # max_retries=0: a failed call is recorded as a failure, never silently retried.
+        self.api_key = api_key or self.default_api_key
+        # max_retries=0: retries are an explicit, logged policy of the InferenceRouter, never
+        # hidden inside the SDK.
         self.client = AsyncOpenAI(
             base_url=self.base_url,
-            api_key=api_key or self.default_api_key,
+            api_key=self.api_key,
             timeout=timeout_s,
             max_retries=0,
         )
@@ -64,13 +85,34 @@ class OpenAICompatibleProvider(InferenceProvider):
             else:
                 unsupported.append("logprobs")
 
+        if request.response_schema is not None:
+            if self.supports_json_schema:
+                kwargs["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": RESPONSE_SCHEMA_NAME,
+                        "schema": request.response_schema,
+                        "strict": True,
+                    },
+                }
+            else:
+                unsupported.append("response_schema")
+        if request.context_length is not None and not self.supports_context_length:
+            unsupported.append("context_length")
+
         start = time.perf_counter()
         try:
             resp = await self.client.chat.completions.create(**kwargs)
-        except openai.OpenAIError as exc:
-            raise InferenceError(f"{self.name} request failed: {exc}") from exc
+        except (openai.OpenAIError, httpx.HTTPError, ValueError) as exc:  # ValueError: bad JSON
+            raise classify_error(exc, self.name) from exc
         latency = time.perf_counter() - start
 
+        if not resp.choices or resp.choices[0].message is None:
+            raise InferenceError(
+                f"{self.name} returned a malformed response (no choices/message)",
+                retryable=True,
+                kind="malformed",
+            )
         choice = resp.choices[0]
         message = choice.message
         extras = getattr(message, "model_extra", None) or {}
@@ -115,7 +157,8 @@ class OpenAICompatibleProvider(InferenceProvider):
         return True, f"{resp.latency_s:.2f}s, {resp.output_tokens} output tokens"
 
     async def _get_json(self, path: str) -> Any:
-        async with httpx.AsyncClient(timeout=5.0) as http:
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        async with httpx.AsyncClient(timeout=5.0, headers=headers) as http:
             r = await http.get(f"{self.root_url}{path}")
             r.raise_for_status()
             return r.json()

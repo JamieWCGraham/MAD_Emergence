@@ -1,5 +1,7 @@
 import type {
   BenchmarkInfo,
+  Comparison,
+  ConditionInfo,
   ExperimentConfig,
   ModelsResponse,
   PromptDefaults,
@@ -63,6 +65,17 @@ export const api = {
     return request<ModelsResponse>(`/models?${q}`);
   },
   benchmarks: () => request<BenchmarkInfo[]>("/benchmarks"),
+  conditions: () => request<ConditionInfo[]>("/conditions"),
+  compare: (ids: string[], reference?: string) => {
+    const q = new URLSearchParams({ ids: ids.join(",") });
+    if (reference) q.set("reference", reference);
+    return request<Comparison>(`/compare?${q}`);
+  },
+  compareCsvUrl: (ids: string[], reference?: string) => {
+    const q = new URLSearchParams({ ids: ids.join(","), format: "csv" });
+    if (reference) q.set("reference", reference);
+    return `${API_URL}/compare?${q}`;
+  },
   prompts: () => request<PromptDefaults>("/prompts"),
   validate: (config: ExperimentConfig) => post<ValidationPreview>("/experiments/validate", config),
   start: (config: ExperimentConfig) => post<RunSummary>("/experiments", config),
@@ -72,7 +85,7 @@ export const api = {
   trajectories: (id: string) => request<Trajectories>(`/experiments/${id}/trajectories`),
   cancel: (id: string) => post<RunSummary>(`/experiments/${id}/cancel`),
   resume: (id: string) => post<RunSummary>(`/experiments/${id}/resume`),
-  exportUrl: (id: string, format: "json" | "jsonl" | "csv" | "parquet") =>
+  exportUrl: (id: string, format: "json" | "jsonl" | "csv" | "parquet" | "bundle") =>
     `${API_URL}/experiments/${id}/export?format=${format}`,
   eventsUrl: (id: string) => `${API_URL}/experiments/${id}/events`,
 };

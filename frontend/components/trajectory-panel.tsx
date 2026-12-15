@@ -6,10 +6,116 @@ import { Slider } from "@/components/ui/slider";
 import { AgentInspector } from "@/components/agent-inspector";
 import { Plot } from "@/components/plot";
 import { SimpleSelect } from "@/components/simple-select";
-import { familyColor } from "@/lib/colors";
+import { familyColor, CORRECT, INCORRECT } from "@/lib/colors";
 import { indexRounds } from "@/lib/trajectory";
 import { cn } from "@/lib/utils";
 import type { AgentTurn, RunDetail, Trajectories } from "@/lib/types";
+
+/**
+ * Whole-run view of the trajectories: (1) per round, how many agent-answers are correct and stay
+ * so / are corrected / are corrupted / stay incorrect / invalid (counts over all questions);
+ * (2) a question x round heatmap of the share of agents that are correct. Both are computed
+ * client-side from the raw trajectory records already loaded for the run.
+ */
+function AggregateTrajectory({ traj }: { traj?: Trajectories }) {
+  const view = useMemo(() => {
+    if (!traj || traj.rounds.length === 0) return null;
+    const rounds = [...new Set(traj.rounds.map((r) => r.round))].sort((a, b) => a - b);
+    const classes = ["stay_correct", "correction", "corruption", "stay_incorrect", "invalid"] as const;
+    const counts = Object.fromEntries(classes.map((c) => [c, rounds.map(() => 0)])) as Record<(typeof classes)[number], number[]>;
+    const share = new Map<string, Map<number, number | null>>();
+    let anyTruth = false;
+    for (const rec of traj.rounds) {
+      const ri = rounds.indexOf(rec.round);
+      let valid = 0;
+      let correct = 0;
+      for (const t of rec.agents) {
+        const cls: (typeof classes)[number] =
+          t.parse_status !== "ok" ? "invalid"
+          : t.transition === "correction" ? "correction"
+          : t.transition === "corruption" ? "corruption"
+          : t.correct === true ? "stay_correct"
+          : "stay_incorrect";
+        if (t.correct != null) anyTruth = true;
+        counts[cls][ri] += 1;
+        if (t.parse_status === "ok" && t.correct != null) {
+          valid += 1;
+          correct += t.correct ? 1 : 0;
+        }
+      }
+      if (!share.has(rec.question_id)) share.set(rec.question_id, new Map());
+      share.get(rec.question_id)!.set(rec.round, valid ? correct / valid : null);
+    }
+    const qids = traj.questions.map((q) => q.id).filter((id) => share.has(id));
+    return { rounds, counts, share, qids, anyTruth };
+  }, [traj]);
+  if (!view || !view.anyTruth) return null;
+  const { rounds, counts, share, qids } = view;
+  const style: Record<string, { name: string; color: string }> = {
+    stay_correct: { name: "correct (unchanged / initial)", color: CORRECT },
+    correction: { name: "corrected", color: "#2f855a" },
+    corruption: { name: "corrupted", color: "#c53030" },
+    stay_incorrect: { name: "incorrect (unchanged / initial)", color: INCORRECT },
+    invalid: { name: "invalid", color: "#9ca3af" },
+  };
+  return (
+    <div className="grid gap-4 xl:grid-cols-2">
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle>All questions: what happens to agent answers</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Plot
+            height={240}
+            data={Object.entries(counts).map(([k, y]) => ({
+              type: "bar",
+              name: style[k].name,
+              x: rounds,
+              y,
+              marker: { color: style[k].color },
+              hovertemplate: `${style[k].name}: %{y} agent-answers<extra>round %{x}</extra>`,
+            }))}
+            layout={{ barmode: "stack", xaxis: { title: { text: "round / sample" }, dtick: 1 }, yaxis: { title: { text: "agent-answers" } }, bargap: 0.3 }}
+          />
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Counts of agent-answers over all questions. Corrections and corruptions are transitions from the agent&apos;s own previous answer
+            (debate and private revision only; initial rounds and independent samples are classed by correctness alone).
+          </p>
+        </CardContent>
+      </Card>
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle>Share of agents correct, by question and round</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Plot
+            height={Math.min(560, Math.max(220, 60 + qids.length * 14))}
+            data={[
+              {
+                type: "heatmap",
+                x: rounds,
+                y: qids,
+                z: qids.map((id) => rounds.map((r) => share.get(id)?.get(r) ?? null)),
+                zmin: 0,
+                zmax: 1,
+                colorscale: [[0, INCORRECT], [0.5, "#f6e05e"], [1, CORRECT]],
+                xgap: 2,
+                ygap: 1,
+                colorbar: { tickformat: ".0%", thickness: 10 },
+                hovertemplate: "%{y}<br>round %{x}: %{z:.0%} of valid agents correct<extra></extra>",
+              },
+            ]}
+            layout={{ xaxis: { title: { text: "round / sample" }, dtick: 1, type: "category" }, yaxis: { type: "category", autorange: "reversed", showticklabels: qids.length <= 40, automargin: true }, margin: { l: 90, r: 12, t: 8, b: 40 } }}
+          />
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Rows that turn uniformly red show agents converging on a wrong answer (erroneous consensus); uniformly green rows, convergence
+            on the right one. Blank = no valid response.
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
 
 function cellClass(t: AgentTurn): string {
   switch (t.transition) {
@@ -70,6 +176,8 @@ export function TrajectoryPanel({ run, traj }: { run: RunDetail; traj?: Trajecto
 
   return (
     <div className="space-y-4">
+      <AggregateTrajectory traj={traj} />
+
       <Card size="sm">
         <CardContent className="grid gap-4 md:grid-cols-[minmax(260px,1fr)_minmax(260px,1fr)]">
           <div className="space-y-1.5">

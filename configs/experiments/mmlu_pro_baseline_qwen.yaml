@@ -1,0 +1,36 @@
+# MMLU-Pro single-model baseline: 3 independent samples of qwen2.5:7b, no interaction (rounds: 0).
+# Individual accuracy = mean over the 3 samples; collective accuracy = majority vote of the 3.
+# Use the same seed / sample_size as mmlu_pro_hetero_ring.yaml to compare on identical questions.
+name: mmlu_pro_baseline_qwen
+seed: 42
+
+inference:
+  provider: ollama
+  base_url: http://localhost:11434/v1
+  max_concurrency: 3
+  request_timeout_s: 1800
+
+population:
+  models:
+    - {id: "qwen2.5:7b", count: 3}
+
+topology:
+  type: fully_connected
+  directed: false
+
+dynamics:
+  condition: debate
+  update: synchronous
+  rounds: 0
+  temperature: 0.7
+  max_tokens: 1536
+  peer_order: randomized
+
+benchmark:
+  name: mmlu_pro
+  split: test
+  sample_size: 60
+
+aggregation:
+  method: majority_vote
+  tie_break: seeded_random

@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from project_c.evaluation.answers import AnswerFormat
 from project_c.schemas.config import BenchmarkConfig
 from project_c.utils.seeding import derive_rng
 
@@ -30,6 +31,8 @@ class BenchmarkItem:
     dataset_revision: str
     split: str
     difficulty: dict[str, Any] = field(default_factory=dict)
+    # How answers are extracted/compared: "numeric" (default) or "choice" (option letter).
+    answer_format: AnswerFormat = "numeric"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -132,21 +135,51 @@ class CustomBenchmark(BenchmarkAdapter):
         return items[:sample_size] if sample_size else items
 
 
-def load_benchmark(cfg: BenchmarkConfig, seed: int) -> list[BenchmarkItem]:
-    adapter: BenchmarkAdapter
+def _adapter(cfg: BenchmarkConfig) -> BenchmarkAdapter:
     if cfg.name == "custom":
-        adapter = CustomBenchmark(cfg)
-    elif cfg.name == "synthetic_hard":
-        adapter = SyntheticHardBenchmark()
-    else:
-        adapter = SyntheticBenchmark()
-    return adapter.load(cfg.split, cfg.sample_size, seed)
+        return CustomBenchmark(cfg)
+    if cfg.name == "synthetic_hard":
+        return SyntheticHardBenchmark()
+    if cfg.name == "mmlu_pro":
+        from project_c.benchmarks.mmlu_pro import MMLUProBenchmark
+
+        return MMLUProBenchmark()
+    if cfg.name == "gsm8k":
+        from project_c.benchmarks.gsm8k import GSM8KBenchmark
+
+        return GSM8KBenchmark()
+    return SyntheticBenchmark()
+
+
+def load_benchmark(cfg: BenchmarkConfig, seed: int) -> list[BenchmarkItem]:
+    """The experiment's questions: a seeded sample of the split, or the pinned ``question_ids``.
+
+    Both are deterministic, and independent of the experimental condition, so conditions
+    compared at equal ``seed``/``sample_size`` (or the same ``question_ids``) see identical items.
+    """
+    adapter = _adapter(cfg)
+    if cfg.question_ids is None:
+        return adapter.load(cfg.split, cfg.sample_size, seed)
+    by_id = {i.question_id: i for i in adapter.load(cfg.split, None, seed)}
+    missing = [q for q in cfg.question_ids if q not in by_id]
+    if missing:
+        shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+        raise ValueError(f"question_ids not found in {cfg.name}/{cfg.split}: {shown}")
+    return [by_id[q] for q in cfg.question_ids]
+
+
+def _lazy_info(module: str, cls: str) -> dict[str, Any]:
+    import importlib
+
+    return getattr(importlib.import_module(module), cls)().info()
 
 
 def available_benchmarks() -> list[dict[str, Any]]:
     return [
         SyntheticBenchmark().info(),
         SyntheticHardBenchmark().info(),
+        _lazy_info("project_c.benchmarks.gsm8k", "GSM8KBenchmark"),
+        _lazy_info("project_c.benchmarks.mmlu_pro", "MMLUProBenchmark"),
         {
             "name": "custom",
             "description": CustomBenchmark.description,

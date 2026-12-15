@@ -740,40 +740,35 @@ The frontend must be usable without cloud accounts or paid APIs.
 - Add essential tests.
 
 ### Milestone 2: Benchmark experimentation
+Immediate priority- GSM8K and MMLU-Pro integration.
+- Independent sampling and private revision.
+- Compute-matched baselines.
+- Correction, corruption, entropy and consensus metrics.
+- Experiment comparisons and reproducible exports.
 
-- Integrate GSM8K.
-- Implement independent sampling and private revision.
-- Implement budget-matched baselines.
-- Add scientific metrics.
-- Add experiment history and comparison plots.
-- Support export and reproducible configurations.
+### Milestone 3: Basic cloud inference
+- vLLM provider.
+- Manually provisioned RunPod endpoints.
+- Concurrent inference.
+- Qwen, Llama and Gemma support.
+- Throughput and cost measurement.
 
-### Milestone 3: Expanded collective dynamics
+### Milestone 4: Expanded collective dynamics
+- Additional graph topologies.
+- Larger heterogeneous populations.
+- Spectral graph diagnostics.
+- Parameter sweeps.
+- Uncertainty estimates.
+- Checkpoint resumption.
 
-- Add remaining graph topologies.
-- Add larger heterogeneous populations.
-- Add spectral graph diagnostics.
-- Add parameter sweeps.
-- Add uncertainty estimates.
-- Improve batching and checkpoint resumption.
-
-### Milestone 4: Cloud inference
-
-- Implement vLLM provider.
-- Document RunPod deployment.
-- Support model-family batching.
-- Support four or more model families.
-- Benchmark inference throughput and cost.
-
-### Milestone 5: Future scientific extensions
-
-- Hidden-state extraction
-- Logit-based belief representations
-- Activation interventions
-- Empirical influence matrices
-- Adaptive interaction networks
-- Spectral stability analysis
-- Detection of partially synchronized populations
+### Milestone 5: Scientific extensions
+- Empirical influence matrices.
+- Logit-based belief representations.
+- Spectral stability analysis.
+- Adaptive interaction networks.
+- Hidden-state extraction.
+- Activation interventions.
+- Detection of partially synchronized populations.
 
 Do not implement Milestone 5 until the behavioural experimental framework is validated.
 

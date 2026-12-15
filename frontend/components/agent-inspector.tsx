@@ -65,7 +65,14 @@ export function AgentInspector({
         <KV k="Latency" v={`${turn.latency_s.toFixed(2)}s`} />
         <KV k="Seed" v={String(turn.request_params.seed ?? "—")} />
         <KV k="Provider" v={turn.provider} />
+        <KV k="Endpoint" v={turn.endpoint ?? "default"} />
+        <KV k="Attempts" v={String(turn.attempts ?? 1)} />
       </div>
+      {(turn.retry_log?.length ?? 0) > 0 && (
+        <div className="text-xs text-amber-700 dark:text-amber-300">
+          Identical request re-sent after: {turn.retry_log!.map((r) => `#${r.attempt} ${r.kind}`).join(", ")}
+        </div>
+      )}
 
       {turn.error && <div className="rounded-md bg-destructive/10 p-2 text-xs text-destructive">{turn.error}</div>}
       {turn.unsupported.length > 0 && (

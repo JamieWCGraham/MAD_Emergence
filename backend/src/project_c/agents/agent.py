@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from project_c.agents.registry import load_registry, resolve_family
+from project_c.agents.registry import load_registry, resolve_family, resolve_system_role
 from project_c.schemas.config import ExperimentConfig, PopulationConfig
 from project_c.schemas.records import AgentTurn
 
@@ -37,6 +37,8 @@ class Agent:
     top_p: float
     max_tokens: int
     system_prompt: str  # effective system prompt (group override > global default > built-in)
+    endpoint: str | None = None  # named inference endpoint (None = default endpoint)
+    system_role: str = "native"  # "merge_into_user" for chat templates without a system role
     answer: str | None = None
     reasoning: str = ""
     text: str = ""
@@ -91,6 +93,7 @@ def build_population_from(pop: PopulationConfig, config: ExperimentConfig) -> li
     agents: list[Agent] = []
     for spec in pop.models:
         family = resolve_family(spec.id, spec.family, registry)
+        system_role = resolve_system_role(spec.id, spec.system_role, registry)
         system_prompt = resolve_system_prompt(
             spec.system_prompt or dyn.system_prompt, dyn.prompt_version
         )
@@ -106,6 +109,8 @@ def build_population_from(pop: PopulationConfig, config: ExperimentConfig) -> li
                     top_p=config.dynamics.top_p,
                     max_tokens=config.dynamics.max_tokens,
                     system_prompt=system_prompt,
+                    endpoint=spec.endpoint,
+                    system_role=system_role,
                 )
             )
     return agents

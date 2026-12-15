@@ -1,0 +1,33 @@
+# Conceptual replication of the multi-agent-debate design of Du et al. (2023, "Improving Factuality
+# and Reasoning in Language Models through Multiagent Debate"): several copies of one model answer,
+# read each other, and revise for two rounds; compared with single-agent, majority-vote
+# (self-consistency-style) and self-revision controls on GSM8K.
+#
+# This replicates the DESIGN, not their numbers: different (open, quantised) models, our prompts
+# (docs/methodology.md) and our answer parser. Treat it as a test of the qualitative claim
+# "debate beats single-model baselines", with the call- and token-matched control that the
+# original comparison lacks.
+#
+# Local (Ollama):   make ollama-mmlu && make suite SUITE=configs/suites/mad_replication_gsm8k.yaml
+# 3 agents x 3 rounds x 100 questions = 900 calls per variant. Raise sample_size for tighter CIs.
+# Token-matched control: `independent_matched_3x` draws 9 samples/agent (3x the debate's calls);
+# `project-c compare` reports the point closest to the debate's total tokens.
+name: mad_replication_gsm8k
+description: Debate vs single agent, majority vote, self-revision and compute-matched sampling.
+reference: debate
+base:
+  seed: 42
+  inference: {provider: ollama, base_url: "http://localhost:11434/v1", max_concurrency: 3, request_timeout_s: 1800, max_retries: 2}
+  population:
+    models: [{id: "qwen2.5:7b", count: 3}]
+  topology: {type: fully_connected, directed: false}
+  dynamics: {condition: debate, rounds: 2, temperature: 0.7, top_p: 1.0, max_tokens: 1024, peer_order: randomized}
+  benchmark: {name: gsm8k, split: test, sample_size: 100}
+  aggregation: {method: majority_vote, tie_break: seeded_random}
+variants:
+  - {name: debate, set: {}}
+  - {name: single_agent, set: {population.models: [{id: "qwen2.5:7b", count: 1}], dynamics.condition: independent, dynamics.rounds: 0}}
+  - {name: majority_vote, set: {dynamics.condition: independent, dynamics.rounds: 0}}
+  - {name: self_revision, set: {dynamics.condition: private_revision}}
+  - {name: independent_matched, set: {dynamics.condition: independent_matched}}
+  - {name: independent_matched_3x, set: {dynamics.condition: independent_matched, dynamics.rounds: 8}}

@@ -29,7 +29,7 @@ async def test_parquet_tables_written_and_consistent_with_jsonl(store):
     names = {p.name for p in d.glob("*.parquet")}
     assert names == {
         "turns.parquet", "turn_text.parquet", "question_rounds.parquet",
-        "round_metrics.parquet", "edges.parquet",
+        "round_metrics.parquet", "edges.parquet", "agent_correlations.parquet",
     }  # fmt: skip
     turns = pq.read_table(d / "turns.parquet")
     assert turns.num_rows == sum(len(r.agents) for r in store.read_rounds(run_id)) == 48

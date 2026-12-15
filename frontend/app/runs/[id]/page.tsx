@@ -13,6 +13,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { TrajectoryPanel } from "@/components/trajectory-panel";
 import { api } from "@/lib/api";
 import { useRunEvents } from "@/lib/use-run-events";
+import { CONDITION_LABELS } from "@/lib/types";
 
 const RESUMABLE = ["cancelled", "failed", "interrupted"];
 
@@ -57,7 +58,8 @@ export default function RunPage() {
             {Object.entries(r.model_composition)
               .map(([m, n]) => `${m}×${n}`)
               .join(", ")}
-            ) · {r.topology} · {r.benchmark} ({r.n_questions} q) · {r.rounds} rounds · seed {r.config.seed}
+            ) · {CONDITION_LABELS[r.condition ?? "debate"]}
+            {(r.condition ?? "debate") === "debate" ? ` · ${r.topology}` : ""} · {r.benchmark} ({r.n_questions} q) · {r.rounds} rounds · seed {r.config.seed}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -74,7 +76,10 @@ export default function RunPage() {
           <Link href={`/?from=${r.id}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
             <CopyIcon /> Duplicate
           </Link>
-          {(["json", "jsonl", "csv", "parquet"] as const).map((f) => (
+          <Link href={`/history`} className={buttonVariants({ variant: "outline", size: "sm" })} title="Pick runs to compare in History">
+            Compare…
+          </Link>
+          {(["json", "jsonl", "csv", "parquet", "bundle"] as const).map((f) => (
             <a key={f} href={api.exportUrl(r.id, f)} download className={buttonVariants({ variant: "outline", size: "sm" })}>
               <DownloadIcon /> {f.toUpperCase()}
             </a>

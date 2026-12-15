@@ -44,6 +44,9 @@ class AgentTurn(BaseModel):
     transition: Transition | None = None  # None at round 0
     # Accounting
     provider: str = ""
+    endpoint: str | None = None  # named endpoint that served the call (None = default)
+    attempts: int = 1  # 1 = no retry; failed attempts are listed in ``retry_log``
+    retry_log: list[dict[str, Any]] = Field(default_factory=list)
     input_tokens: int | None = None
     output_tokens: int | None = None
     latency_s: float = 0.0

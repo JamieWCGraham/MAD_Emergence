@@ -1,9 +1,23 @@
 from project_c.evaluation.answers import (
+    CHOICE_LETTERS,
+    AnswerFormat,
     Extraction,
     answers_match,
+    canonical_truth,
     extract_answer,
     normalize_answer,
+    normalize_choice,
     strip_think,
 )
 
-__all__ = ["Extraction", "answers_match", "extract_answer", "normalize_answer", "strip_think"]
+__all__ = [
+    "CHOICE_LETTERS",
+    "AnswerFormat",
+    "Extraction",
+    "answers_match",
+    "canonical_truth",
+    "extract_answer",
+    "normalize_answer",
+    "normalize_choice",
+    "strip_think",
+]

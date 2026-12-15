@@ -42,6 +42,8 @@ def test_discovery_endpoints(client):
     assert {b["name"] for b in client.get("/benchmarks").json()} == {
         "synthetic",
         "synthetic_hard",
+        "mmlu_pro",
+        "gsm8k",
         "custom",
     }
     assert {t["type"] for t in client.get("/topologies").json()} >= {"ring", "fully_connected"}

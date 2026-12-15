@@ -55,6 +55,13 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 """
 
+# Columns added after the first release; applied to existing databases on open.
+_MIGRATIONS = {
+    "condition": "TEXT",
+    "final_individual_accuracy": "REAL",
+    "summary_json": "TEXT",  # headline metrics with confidence intervals
+}
+
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -101,6 +108,10 @@ class RunStore:
         self.db_path = self.root / "index.sqlite"
         with self._db() as db:
             db.executescript(_SCHEMA)
+            have = {r["name"] for r in db.execute("PRAGMA table_info(runs)")}
+            for column, decl in _MIGRATIONS.items():
+                if column not in have:
+                    db.execute(f"ALTER TABLE runs ADD COLUMN {column} {decl}")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -139,7 +150,7 @@ class RunStore:
             db.execute(
                 "INSERT INTO runs (id, name, status, created_at, updated_at, population_size,"
                 " model_composition, topology, benchmark, rounds, n_questions, provider,"
-                " config_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " config_json, condition) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     run_id,
                     config.name,
@@ -154,6 +165,7 @@ class RunStore:
                     len(questions),
                     config.inference.provider,
                     json.dumps(config.model_dump(mode="json")),
+                    config.dynamics.condition,
                 ),
             )
         return run_id
@@ -167,13 +179,27 @@ class RunStore:
             )
 
     def set_summary(self, run_id: str, metrics: dict[str, Any]) -> None:
+        final = (metrics.get("rounds") or [None])[-1]
+        summary = {
+            "condition": metrics.get("condition"),
+            "headline": metrics.get("headline"),
+            "final_individual_ci": (final or {}).get("ci", {}).get("individual_accuracy"),
+            "final_mean_consensus": (final or {}).get("mean_consensus"),
+            "final_erroneous_consensus": ((final or {}).get("erroneous_consensus") or {}).get(
+                "frequency"
+            ),
+            "mean_error_correlation": ((final or {}).get("error_correlation") or {}).get("mean"),
+            "total_calls": metrics.get("total_calls"),
+        }
         with self._db() as db:
             db.execute(
-                "UPDATE runs SET final_collective_accuracy=?, total_tokens=?, updated_at=?"
-                " WHERE id=?",
+                "UPDATE runs SET final_collective_accuracy=?, final_individual_accuracy=?,"
+                " total_tokens=?, summary_json=?, updated_at=? WHERE id=?",
                 (
                     metrics.get("final_collective_accuracy"),
+                    metrics.get("final_individual_accuracy"),
                     metrics.get("total_tokens"),
+                    json.dumps(summary),
                     now_iso(),
                     run_id,
                 ),
@@ -210,6 +236,10 @@ class RunStore:
         d = dict(row)
         d["model_composition"] = json.loads(d["model_composition"] or "{}")
         d["config"] = json.loads(d.pop("config_json"))
+        d["summary"] = json.loads(d.pop("summary_json")) if d.get("summary_json") else None
+        d["condition"] = d.get("condition") or d["config"].get("dynamics", {}).get(
+            "condition", "debate"
+        )
         return d
 
     # ---- run files -------------------------------------------------------------------------

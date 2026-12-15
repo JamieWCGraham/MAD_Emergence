@@ -1,0 +1,50 @@
+# The heterogeneous MMLU-Pro design served by vLLM: one vLLM server per model (manually provisioned
+# RunPod pods or one pod running three servers; see docs/runpod_vllm.md). Nothing here provisions
+# infrastructure: start the servers, open the tunnels, export the keys, then run the suite.
+#
+#   export QWEN_KEY=... LLAMA_KEY=... GEMMA_KEY=...         # each server's --api-key
+#   ssh -N -L 8001:localhost:8000 root@<qwen-pod> -p <port> &   # likewise 8002, 8003
+#   uv run project-c doctor --provider vllm --base-url http://localhost:8001/v1 --model Qwen/Qwen2.5-7B-Instruct
+#   make suite SUITE=configs/suites/vllm_mmlu_pro_hetero.yaml
+#
+# Every server must be started with --max-model-len 8192 (the declared context_length is verified
+# against what each server reports, before any inference). Gemma-2 has no system role in its chat
+# template, so it is delivered via system_role: merge_into_user (recorded in each request).
+name: vllm_mmlu_pro_hetero
+description: Heterogeneous (Qwen2.5 / Llama-3.1 / Gemma-2) debate and controls on vLLM.
+reference: debate_ring_hetero
+base:
+  seed: 42
+  inference:
+    provider: vllm                       # default endpoint = the Qwen server
+    base_url: "http://localhost:8001/v1"
+    api_key_env: QWEN_KEY
+    max_concurrency: 32                  # in-flight requests per endpoint; vLLM batches them
+    max_retries: 2
+    request_timeout_s: 900
+    structured_output: true              # JSON-schema outputs {"reasoning", "answer"}
+    context_length: 8192
+    endpoints:
+      llama:
+        {provider: vllm, base_url: "http://localhost:8002/v1", api_key_env: LLAMA_KEY, max_concurrency: 32, context_length: 8192}
+      gemma:
+        {provider: vllm, base_url: "http://localhost:8003/v1", api_key_env: GEMMA_KEY, max_concurrency: 32, context_length: 8192}
+  population:
+    models:
+      - {id: "Qwen/Qwen2.5-7B-Instruct", count: 1}
+      - {id: "meta-llama/Llama-3.1-8B-Instruct", count: 1, endpoint: llama}
+      - {id: "google/gemma-2-9b-it", count: 1, endpoint: gemma}
+      - {id: "Qwen/Qwen2.5-7B-Instruct", count: 1}
+      - {id: "meta-llama/Llama-3.1-8B-Instruct", count: 1, endpoint: llama}
+      - {id: "google/gemma-2-9b-it", count: 1, endpoint: gemma}
+  topology: {type: ring, directed: false}
+  dynamics: {condition: debate, rounds: 2, temperature: 0.7, top_p: 0.95, max_tokens: 1024, peer_order: randomized}
+  benchmark: {name: mmlu_pro, split: test, sample_size: 300}
+  aggregation: {method: majority_vote, tie_break: seeded_random}
+variants:
+  - {name: debate_ring_hetero, set: {}}
+  - {name: debate_fully_connected_hetero, set: {topology.type: fully_connected}}
+  - {name: private_revision_hetero, set: {dynamics.condition: private_revision}}
+  - {name: independent_matched_hetero, set: {dynamics.condition: independent_matched}}
+  - {name: independent_matched_3x_hetero, set: {dynamics.condition: independent_matched, dynamics.rounds: 8}}
+  - {name: independent_hetero, set: {dynamics.condition: independent, dynamics.rounds: 0}}

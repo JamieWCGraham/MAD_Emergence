@@ -9,7 +9,8 @@ Two modes:
   (including ``turn_text``), which scales to datasets larger than memory. Intended for the
   user's own shell.
 
-Tables: ``runs``, ``turns``, ``question_rounds``, ``round_metrics``, ``edges`` (+ ``turn_text``
+Tables: ``runs``, ``turns``, ``question_rounds``, ``round_metrics``, ``edges``,
+``agent_correlations`` (+ ``turn_text``
 in direct mode). Every table has a ``run_id`` column.
 """
 
@@ -25,7 +26,7 @@ import pyarrow.parquet as pq
 from project_c.storage.store import RunStore
 from project_c.storage.tables import DATA_DIRNAME, SCHEMAS
 
-ANALYTIC_TABLES = ("turns", "question_rounds", "round_metrics", "edges")
+ANALYTIC_TABLES = ("turns", "question_rounds", "round_metrics", "edges", "agent_correlations")
 RUN_COLUMNS = [
     ("run_id", pa.string()),
     ("name", pa.string()),
@@ -37,7 +38,9 @@ RUN_COLUMNS = [
     ("rounds", pa.int32()),
     ("n_questions", pa.int32()),
     ("provider", pa.string()),
+    ("condition", pa.string()),
     ("final_collective_accuracy", pa.float64()),
+    ("final_individual_accuracy", pa.float64()),
     ("total_tokens", pa.int64()),
 ]
 

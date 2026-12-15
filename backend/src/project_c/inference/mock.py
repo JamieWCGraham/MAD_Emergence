@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import operator
 import os
 import re
@@ -123,7 +124,10 @@ class MockProvider(InferenceProvider):
                 if rng.random() < self.self_correction * (1 - err):
                     answer, note = correct, "self-corrected"
 
-        text = f"[mock:{request.model}] {note}.\nANSWER: {answer}"
+        if request.response_schema is not None:  # structured mode: schema-shaped JSON
+            text = json.dumps({"reasoning": f"[mock:{request.model}] {note}.", "answer": answer})
+        else:
+            text = f"[mock:{request.model}] {note}.\nANSWER: {answer}"
         in_tokens = sum(len(m["content"].split()) for m in request.messages)
         meta: dict[str, Any] = {"mock": True}
         return InferenceResponse(
@@ -135,7 +139,10 @@ class MockProvider(InferenceProvider):
             latency_s=0.0,
             stop_reason="stop",
             raw_metadata=meta,
-            unsupported=["logprobs"] if request.logprobs else [],
+            unsupported=[
+                *(["logprobs"] if request.logprobs else []),
+                *(["context_length"] if request.context_length is not None else []),
+            ],
         )
 
     async def health(self, models: list[str] | None = None) -> dict[str, Any]:

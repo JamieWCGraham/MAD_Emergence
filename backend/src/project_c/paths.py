@@ -21,3 +21,9 @@ def results_dir() -> Path:
 
 def configs_dir() -> Path:
     return repo_root() / "configs"
+
+
+def data_cache_dir() -> Path:
+    """Where downloaded benchmark datasets are cached (git-ignored, never part of a run)."""
+    env = os.environ.get("PROJECT_C_DATA_DIR")
+    return Path(env).resolve() if env else repo_root() / ".cache" / "datasets"

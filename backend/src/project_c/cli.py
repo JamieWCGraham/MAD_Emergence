@@ -45,21 +45,37 @@ def print_summary(store: RunStore, run_id: str) -> None:
     metrics = store.read_metrics(run_id)
     run = store.get_run(run_id)
     assert run is not None
-    print(f"\nRun {run_id}  [{run['status']}]  {run['name']}")
+    print(f"\nRun {run_id}  [{run['status']}]  {run['name']}  ({run['condition']})")
     if not metrics:
         return
-    print("round  indiv.acc  collective  entropy(bits)  consensus  err.cons.  corr.  corrupt.")
+    pooled = metrics.get("condition") in ("independent", "independent_matched")
+    print(
+        "round  indiv.acc  "
+        + ("pooled-vote" if pooled else "collective ")
+        + "  entropy(bits)  consensus  err.cons.  corr.  corrupt."
+    )
     for r in metrics["rounds"]:
         t = r["transitions"] or {}
+        vote = (r["pooled_vote"] or {}).get("accuracy") if pooled else r["collective"]["accuracy"]
         print(
             f"{r['round']:>5}  {_fmt(r['individual']['accuracy'], True):>9}  "
-            f"{_fmt(r['collective']['accuracy'], True):>10}  "
+            f"{_fmt(vote, True):>11}  "
             f"{_fmt(r['mean_answer_entropy']):>13}  "
             f"{_fmt(r['mean_consensus'], True):>9}  "
             f"{_fmt(r['erroneous_consensus']['frequency'], True):>9}  "
             f"{_fmt(t.get('p_correction'), True):>5}  {_fmt(t.get('p_corruption'), True):>8}"
         )
     print(f"calls: {metrics['total_calls']}  tokens: {metrics['total_tokens']}")
+    head = metrics.get("headline")
+    if head and head["value"] is not None:
+        ci = head["ci"]
+        interval = (
+            f"  {ci['level']:.0%} CI [{ci['lo'] * 100:.1f}%, {ci['hi'] * 100:.1f}%]"
+            f" (question bootstrap, n={ci['n_questions']})"
+            if ci["lo"] is not None
+            else f"  (no CI: {ci['reason']})"
+        )
+        print(f"final {head['metric'].replace('_', ' ')}: {head['value'] * 100:.1f}%{interval}")
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -122,6 +138,150 @@ def cmd_export_parquet(args: argparse.Namespace) -> int:
     store = RunStore(Path(args.results_dir) if args.results_dir else results_dir())
     for run_id in args.run_ids or [r["id"] for r in store.list_runs()]:
         print(f"{run_id}: {write_run_tables(store, run_id)}")
+    return 0
+
+
+def _store(args: argparse.Namespace) -> RunStore:
+    return RunStore(Path(args.results_dir) if args.results_dir else results_dir())
+
+
+def _pct_ci(ci: dict[str, Any] | None) -> str:
+    if not ci or ci.get("lo") is None:
+        return "no CI"
+    return f"[{ci['lo'] * 100:.1f}, {ci['hi'] * 100:.1f}]"
+
+
+def print_comparison(payload: dict[str, Any]) -> None:
+    ref = payload["reference"]
+    print(f"\nComparison (reference: {ref}; {payload['n_shared_questions']} shared questions)")
+    print(
+        f"{'run':<34} {'condition':<20} {'headline acc':>12} {'95% CI':>16} {'indiv.':>7} "
+        f"{'calls':>8} {'tokens':>10} {'tok/ref':>8} {'delta vs ref [CI]':>26} {'McNemar p':>10}"
+    )
+    for r in payload["runs"]:
+        head = r["headline"] or {}
+        d = r.get("vs_reference")
+        diff = ""
+        pval = ""
+        if d:
+            dd = d["difference"]
+            diff = f"{dd['estimate'] * 100:+.1f} {_pct_ci(dd).replace('no CI', 'no CI')}"
+            pval = f"{d['mcnemar']['p_value']:.3g}"
+        mark = " *" if r["id"] == ref else ""
+        ind = (r["final_individual"] or {}).get("accuracy")
+        print(
+            f"{(r['name'] + mark)[:34]:<34} {r['condition']:<20} "
+            f"{_fmt(head.get('value'), True):>12} {_pct_ci(head.get('ci')):>16} "
+            f"{_fmt(ind, True):>7} {r['total_calls']:>8} {r['total_tokens']:>10} "
+            f"{(r['tokens_vs_reference'] or 0):>8.2f} {diff:>26} {pval:>10}"
+        )
+        cm = r.get("compute_matched")
+        if cm:
+            for key in ("calls", "tokens"):
+                pt = cm[key]
+                if "accuracy" in pt:
+                    print(
+                        f"    matched on {key}: {pt['samples_per_agent']} samples/agent, "
+                        f"{_fmt(pt['accuracy'], True).strip()} {_pct_ci(pt['ci'])} "
+                        f"(budget ratio {pt['budget_ratio']:.2f})"
+                        + (
+                            "  UNDER BUDGET: raise dynamics.rounds to match"
+                            if pt.get("under_budget")
+                            else ""
+                        )
+                    )
+                else:
+                    print(f"    matched on {key}: {pt['reason']}")
+    for w in payload["warnings"]:
+        print(f"warning: {w}")
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    from project_c.experiments.compare import compare_runs
+    from project_c.storage.export import comparison_csv
+
+    payload = compare_runs(_store(args), args.run_ids, args.reference)
+    print_comparison(payload)
+    if args.csv:
+        Path(args.csv).write_text(comparison_csv(payload))
+        print(f"\nwrote {args.csv}")
+    if args.json:
+        Path(args.json).write_text(json.dumps(payload, indent=2))
+        print(f"wrote {args.json}")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    from project_c.storage.export import export_run
+
+    out = export_run(_store(args), args.run_id, args.format)
+    target = Path(args.out) if args.out else Path(out.filename)
+    target.write_bytes(out.body)
+    print(f"wrote {target} ({len(out.body):,} bytes)")
+    return 0
+
+
+def cmd_freeze(args: argparse.Namespace) -> int:
+    """Write a config that reproduces a run's exact questions on any machine/Python version."""
+    from project_c.experiments.setup import config_hash
+
+    store = _store(args)
+    config = store.read_config(args.run_id)
+    manifest = store.read_manifest(args.run_id)
+    data = config.model_dump(mode="json", exclude_none=True)
+    if config.benchmark.name != "custom":
+        data["benchmark"].pop("sample_size", None)
+        data["benchmark"]["question_ids"] = manifest["benchmark"]["question_ids"]
+    header = (
+        f"# Frozen from run {args.run_id} (config {config_hash(config)[:19]}).\n"
+        "# benchmark.question_ids pins the exact questions; re-running reproduces the design.\n"
+    )
+    text = header + yaml.safe_dump(data, sort_keys=False)
+    if args.out:
+        Path(args.out).write_text(text)
+        print(f"wrote {args.out}")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_suite(args: argparse.Namespace) -> int:
+    from project_c.experiments.compare import compare_runs
+    from project_c.experiments.suite import expand_suite
+
+    info, variants = expand_suite(Path(args.suite))
+    if args.only:
+        wanted = set(args.only.split(","))
+        unknown = wanted - {n for n, _ in variants}
+        if unknown:
+            raise SystemExit(f"unknown variants: {sorted(unknown)}")
+        variants = [(n, c) for n, c in variants if n in wanted]
+    if args.dry_run:
+        for name, cfg in variants:
+            p = validate(cfg)
+            print(
+                f"{name:<24} condition={p['condition']:<20} calls={p['estimated_calls']:>8} "
+                f"questions={p['n_questions']}"
+            )
+            for w in p["warnings"]:
+                print(f"    warning: {w}")
+        return 0
+    store = _store(args)
+    ids: dict[str, str] = {}
+    failed = False
+    for name, cfg in variants:
+        run_id = create_run(store, cfg)
+        print(f"\n== {name}: run {run_id}")
+        status = asyncio.run(ExperimentRunner(store, run_id).run())
+        print_summary(store, run_id)
+        ids[name] = run_id
+        failed |= status != "completed"
+    if failed:
+        print("\nsome variants did not complete; comparison skipped (use `project-c resume`)")
+        return 1
+    ref = ids.get(info["reference"]) or next(iter(ids.values()))
+    payload = compare_runs(store, list(ids.values()), ref)
+    print_comparison(payload)
     return 0
 
 
@@ -192,8 +352,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
            shutil.which("ollama") or "not found (brew install ollama); mock provider still works",
            required=False)  # fmt: skip
 
-    wanted = [m["id"] for m in load_registry() if "ollama" in m.get("providers", [])]
-    provider = make_provider(InferenceConfig(provider="ollama", base_url=args.base_url))
+    kind = args.provider
+    wanted = args.model or [m["id"] for m in load_registry() if kind in m.get("providers", [])]
+    provider = make_provider(InferenceConfig(provider=kind, base_url=args.base_url))
 
     async def probe() -> dict[str, Any]:
         try:
@@ -202,14 +363,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             await provider.aclose()
 
     report = asyncio.run(probe())
-    _check("Ollama endpoint", report["available"],
+    _check(f"{kind} endpoint", report["available"],
            provider.base_url if report["available"] else report.get("detail", ""),
            required=False)  # fmt: skip
     if report["available"]:
-        print(f"       installed models: {', '.join(report['models']) or '(none)'}")
+        print(f"       available models: {', '.join(report['models']) or '(none)'}")
         for m in wanted:
             if m in report["missing_models"]:
-                _check(f"model {m}", False, f"missing; run: ollama pull {m}", required=False)
+                hint = f"run: ollama pull {m}" if kind == "ollama" else "not served by the endpoint"
+                _check(f"model {m}", False, f"missing; {hint}", required=False)
             else:
                 g = report["generation"].get(m, {})
                 _check(f"model {m} generation", g.get("ok", False), g.get("detail", ""),
@@ -258,12 +420,48 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--results-dir")
     p.set_defaults(func=cmd_export_parquet)
 
+    p = sub.add_parser("compare", help="compare runs: CIs, paired differences, matched compute")
+    p.add_argument("run_ids", nargs="+")
+    p.add_argument("--reference", help="reference run id (default: the first)")
+    p.add_argument("--csv", help="write one row per (run, round) to this file")
+    p.add_argument("--json", help="write the full comparison payload to this file")
+    p.add_argument("--results-dir")
+    p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("export", help="export a run's raw results")
+    p.add_argument("run_id")
+    p.add_argument(
+        "--format", choices=["json", "jsonl", "csv", "parquet", "bundle"], default="bundle"
+    )
+    p.add_argument("--out", help="output path (default: ./<run_id>.<ext>)")
+    p.add_argument("--results-dir")
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("freeze", help="write a config pinned to a run's exact question ids")
+    p.add_argument("run_id")
+    p.add_argument("--out")
+    p.add_argument("--results-dir")
+    p.set_defaults(func=cmd_freeze)
+
+    p = sub.add_parser("suite", help="run a suite of controlled variants and compare them")
+    p.add_argument("suite", help="suite YAML (see configs/suites/)")
+    p.add_argument("--only", help="comma-separated variant names")
+    p.add_argument("--dry-run", action="store_true", help="validate and print call estimates")
+    p.add_argument("--results-dir")
+    p.set_defaults(func=cmd_suite)
+
+    from project_c.launcher import add_up_parser
+
+    add_up_parser(sub)
+
     p = sub.add_parser("smoke", help="deterministic mock experiment")
     p.add_argument("--results-dir", help="keep results here instead of a temp dir")
     p.set_defaults(func=cmd_smoke)
 
-    p = sub.add_parser("doctor", help="check the local environment")
+    p = sub.add_parser("doctor", help="check the local environment and an inference endpoint")
+    p.add_argument("--provider", choices=["ollama", "vllm"], default="ollama")
     p.add_argument("--base-url", default=None)
+    p.add_argument("--model", action="append", help="model id to probe (repeatable)")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("serve", help="start the API server (localhost by default)")

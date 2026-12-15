@@ -1,6 +1,10 @@
 # Model registry. Add new models here (no engine changes required).
 # `family` is used for population composition, colouring and heterogeneity metrics.
 # Models not listed here are still usable; their family is inferred from the id prefix.
+# `system_role: merge_into_user` marks chat templates that reject a system message (Gemma-2 on
+# vLLM): the system prompt is then prepended to the first user message, and the transformed
+# messages are what is stored as the exact inference input. Override per group in the experiment
+# config with `population.models[].system_role`.
 models:
   - id: qwen3:4b
     family: qwen
@@ -10,6 +14,18 @@ models:
     family: gemma
     providers: [ollama]
     description: Gemma 3 4B (Ollama).
+  - id: qwen2.5:7b
+    family: qwen
+    providers: [ollama]
+    description: Qwen2.5 7B Instruct (Ollama, Q4_K_M). vLLM id is Qwen/Qwen2.5-7B-Instruct.
+  - id: llama3.1:8b
+    family: llama
+    providers: [ollama]
+    description: Llama 3.1 8B Instruct (Ollama, Q4_K_M). vLLM id is meta-llama/Llama-3.1-8B-Instruct (gated).
+  - id: gemma2:9b
+    family: gemma
+    providers: [ollama]
+    description: Gemma 2 9B Instruct (Ollama, Q4_K_M). 8k context window; keep debate prompts short.
   - id: mock-a
     family: mock-a
     providers: [mock]
@@ -18,3 +34,27 @@ models:
     family: mock-b
     providers: [mock]
     description: Deterministic mock model (45% initial error rate).
+  # vLLM (OpenAI-compatible) ids are the served model names (Hugging Face repo ids by default).
+  - id: Qwen/Qwen3-4B
+    family: qwen
+    providers: [vllm]
+    description: Qwen3 4B on vLLM. Emits long reasoning traces; use max_tokens >= 2048.
+  - id: google/gemma-3-4b-it
+    family: gemma
+    providers: [vllm]
+    description: Gemma 3 4B Instruct on vLLM (gated on Hugging Face).
+  - id: meta-llama/Llama-3.1-8B-Instruct
+    family: llama
+    providers: [vllm]
+    description: Llama 3.1 8B Instruct on vLLM (gated on Hugging Face).
+  # Milestone 2/3 model trio on vLLM (see docs/runpod_vllm.md); the Ollama equivalents are
+  # qwen2.5:7b, llama3.1:8b and gemma2:9b above.
+  - id: Qwen/Qwen2.5-7B-Instruct
+    family: qwen
+    providers: [vllm]
+    description: Qwen2.5 7B Instruct on vLLM (bf16 about 15 GB; 32k native context, serve with --max-model-len 8192).
+  - id: google/gemma-2-9b-it
+    family: gemma
+    providers: [vllm]
+    system_role: merge_into_user
+    description: Gemma 2 9B Instruct on vLLM (gated on Hugging Face; bf16 about 18.5 GB; fixed 8k context; no system role).
